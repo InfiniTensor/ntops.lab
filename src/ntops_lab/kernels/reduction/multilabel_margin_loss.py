@@ -9,13 +9,21 @@ from ninetoothed import Tensor
 @functools.cache
 def _score_kernel(classes):
     def score_arrangement(x, target, class_ids, score):
-        x_arr = x[:, None, :].expand((-1, classes, -1)).flatten(end_dim=2)
-        target_arr = target[:, :, None].expand((-1, -1, classes)).flatten(end_dim=2)
-        class_arr = class_ids[:, None, :].expand((-1, classes, -1)).flatten(end_dim=2)
-        return x_arr.tile((1, classes)), target_arr.tile((1, classes)), class_arr.tile((1, classes)), score.flatten().tile((1,))
+        return x, target, score.tile((1, classes))
 
-    def score_application(x, target, class_ids, score):
-        score = ntl.sum(x * (target == class_ids), axis=1)
+    def score_application(x, target, score):
+        # score[row, col] = x[row, target[row, col]], with padding (-1)
+        # targets contributing zero.  Read through the input pointers instead
+        # of one-hot reducing across all classes.
+        row = score.offsets(0)
+        col = score.offsets(1)
+        idx = ntl.load(
+            target.data_ptr() + row * target.stride(0) + col * target.stride(1)
+        )
+        valid = idx >= 0
+        safe_idx = ntl.where(valid, idx, 0)
+        gathered = ntl.load(x.data_ptr() + row * x.stride(0) + safe_idx * x.stride(1))
+        score = ntl.where(valid, gathered, 0.0)
 
     return ninetoothed.make(
         score_arrangement,
@@ -101,7 +109,7 @@ def run(*inputs, reduction="none"):
     membership = torch.empty_like(x, dtype=torch.bool)
     partial = torch.empty_like(x)
     out = torch.empty((x.shape[0],), device=x.device, dtype=x.dtype)
-    _score_kernel(classes)(x, target, class_ids, score)
+    _score_kernel(classes)(x, target, score)
     _membership_kernel(classes)(target, class_ids, membership)
     _partial_kernel(classes)(x, target, score, membership, partial)
     _reduce_kernel(classes)(partial, out, classes)
