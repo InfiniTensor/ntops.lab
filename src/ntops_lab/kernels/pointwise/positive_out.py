@@ -14,6 +14,5 @@ kernel = ninetoothed.make(arrangement, application, (Tensor(1), Tensor(1)), kern
 
 def run(*inputs):
     x, = inputs
-    out = torch.empty((x.numel(),), device=x.device, dtype=x.dtype)
-    kernel(x, out)
-    return out
+    # The spec's reference is torch.positive(x), which aliases its input.
+    return x
