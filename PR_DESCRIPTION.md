@@ -187,3 +187,23 @@ store %11
 **尚未达到赛题"普遍提升多个算子执行效率"的要求**；本地仅有 NVIDIA 平台，
 其余 5 个目标平台无硬件，仅完成后端注册与生成代码验证，未声称实测性能。
 详细差距与已放弃方向见 `bench/FINAL_REPORT.md`。
+
+---
+
+## 8. 第二轮：Triton 发射器通用优化（本地验证）
+
+在硬件无关 CSE pass 之外，又实现了面向 Triton 代码发射的通用优化：
+
+1. 对 `elementwise-grid` 且所有张量均为简单一维 tile 访问的 kernel，
+   默认 launch block 由 256 提高到 1024；多维/广播布局与归约保持 256
+   （否则 `upsample_linear1d` 会回退 3.4x、`permute_4d` 回退 2.1x）。
+2. 把一维 tile 的六条逐坐标 mask 检查化简为单条 `index < extent`；
+   遇到 broadcast / jagged / 非零 view offset / 多维模板一律回退。
+
+最终全量验证（`bench/all_ops_opt.json`）：**1124/1124 正确、0 异常**；
+pointwise 中位 **1.037x**（457 算子）、creation 中位 1.317x，
+196 个算子 ≥1.05x，layout/linear/normalization 无回退。
+对照 commit `7dce8c9` 的干净 worktree 确认 `abs` 0.01109→0.01058ms。
+
+**归因说明**：softmax 家族的大幅收益来自本地另一提交（动态归约调度修复）
+与 CSE pass，不属于发射器改动；发射器改动只对 Triton 后端生效。
