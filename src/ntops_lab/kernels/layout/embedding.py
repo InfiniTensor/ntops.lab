@@ -7,15 +7,23 @@ from ninetoothed import Tensor
 
 
 def arrangement(index, weight, out, vocab, dim):
-    index_arr = index[:, None, None].expand((-1, dim.value, vocab.value))
-    weight_arr = weight.permute((1, 0))[None, :, :].expand((index.shape[0], -1, -1))
-    out_arr = out.unsqueeze(2).tile((1, dim.value, 1))
-    out_arr.dtype = out_arr.dtype.squeeze(2)
-    return index_arr.tile((1, dim.value, vocab.value)), weight_arr.tile((1, dim.value, vocab.value)), out_arr, vocab, dim
+    # Broadcast the row index across the feature dimension so each program
+    # computes one ``(row, dim)`` output element.  ``weight`` is passed through
+    # untouched: the application reads it through its data pointer instead of
+    # materialising a one-hot tile of the entire vocabulary.
+    index_arr = index[:, None].expand((-1, dim.value))
+    return index_arr.tile((1, dim.value)), weight, out.tile((1, dim.value)), vocab, dim
 
 
 def application(index, weight, out, vocab, dim):
-    out = ntl.sum(weight * (index == weight.offsets(0)), axis=2)
+    # Direct gather: out[row, col] = weight[index[row], col].  The previous
+    # formulation summed ``weight * (index == offsets)`` over the vocabulary,
+    # which did O(vocab) work per output element.  Using the pointer and
+    # strides of the weight tensor turns it into a single indexed load.
+    col = out.offsets(1)
+    out = ntl.load(
+        weight.data_ptr() + index * weight.stride(0) + col * weight.stride(1)
+    )
 
 
 @functools.cache
