@@ -255,7 +255,19 @@ dump 最差算子的 Triton 产物（`bench/kernels/`）后确认，真实最差
   通过 `classes=4/7` 检查。
 - `multilabel_margin_loss` score kernel（`6b82a7e`）：直接 gather + padding
   掩码，**0.1906ms → 0.1294ms（0.036x → 0.05x）**；通过 `classes=16/10` 检查。
+- `embedding_bag`（`aa4596e`）：三维 one-hot 归约改成二维 tile + bag 维循环
+  直接 gather，**0.0966ms → 0.0019ms（0.047x → 2.42x）**，反超 PyTorch；
+  通过多 shape 与 strided 检查。注意全量评测惰性编译时该 op 先于提交被测，
+  旧数据 0.103ms 已被定点重测覆盖（`bench/final_spot_check.json`）。
 
-以上均为单点大幅提速、无正确性回退。剩余 `embedding_bag` /
-`fractional_max_pool2d` / `pdist` 的瓶颈为复杂索引与多 kernel 发射，
-`embedding_bag` 的三维 gather 因 row-vector reduction 域不匹配暂未进一步优化。
+以上均为单点大幅提速、无正确性回退。剩余 `fractional_max_pool2d` / `pdist` /
+`conv3d` 的瓶颈为复杂索引与多 kernel 发射，需逐算子改写。
+
+### 9.5 最终全量结果
+
+最终合并数据 `bench/all_ops_final.json`：**1124/1124 正确**；相对最初基线
+中位加速比 0.981x → **1.000x**，NT 总耗时 12.791ms → **11.771ms**，
+≥1.05x 算子 526 → **543** 个，<0.5x 算子 113 → **81** 个。
+按绝对延迟下降排序，前四名依次是 `gumbel_softmax`（-229us，编译器 pass）、
+`embedding`（-215us）、`embedding_bag`（-95us）、`multilabel_margin_loss`（-65us）。
+`eye` / `eye_m` 的“149x”来自 9.1 节的计时修正，**不是性能优化**。
