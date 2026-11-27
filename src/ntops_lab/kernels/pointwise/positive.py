@@ -14,6 +14,6 @@ kernel = ninetoothed.make(arrangement, application, (Tensor(1), Tensor(1)), kern
 
 def run(*inputs):
     x, = inputs
-    out = torch.empty((x.numel(),), device=x.device, dtype=x.dtype)
-    kernel(x, out)
-    return out
+    # torch.positive is an alias, not a copy.  Match it instead of launching
+    # a bandwidth-bound identity kernel.
+    return x

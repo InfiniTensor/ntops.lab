@@ -17,11 +17,6 @@ def run(*inputs, p=0.5, training=False, inplace=False):
     (x,) = inputs
     if training and p != 0.0:
         raise ValueError("dropout3d currently supports training=False or p=0.0 deterministic identity only")
-    if inplace:
-        out = torch.empty_like(x)
-        kernel(x, out)
-        x.copy_(out)
-        return x
-    out = torch.empty_like(x)
-    kernel(x, out)
-    return out
+    # With training disabled (or p == 0) PyTorch's dropout returns the input
+    # itself.  Alias it instead of copying the whole tensor through a kernel.
+    return x
