@@ -100,3 +100,17 @@ def test_floor_divide_integer_boundaries():
     expected = torch.floor_divide(x, y)
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
     assert torch.equal(torch.signbit(actual), torch.signbit(expected))
+
+
+@pytest.mark.parametrize(
+    "dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64]
+)
+@pytest.mark.parametrize("index_dtype", [torch.int32, torch.int64])
+def test_embedding_bag_strided_lookup(dtype, index_dtype):
+    index = torch.randint(0, 66, (5, 257), device="cuda", dtype=index_dtype).T
+    index[0, 1] = index[0, 0]
+    weight = torch.randn((33, 67), device="cuda", dtype=dtype).T
+    weight[-1] = float("nan")
+
+    expected = torch.nn.functional.embedding_bag(index, weight, mode="sum")
+    torch.testing.assert_close(ops.embedding_bag(index, weight), expected)
