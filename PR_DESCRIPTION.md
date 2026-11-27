@@ -383,3 +383,27 @@ pointwise 中位 1.01x、reduction 中位 2.27x。
 
 最终提交：ninetoothed `bb7446d` / `a1460ca` / `a381d1e` / `bee0fa6`，
 ntops.lab `5f8e393` / `fd5fd32` / `c50ec88`（全部本地，未 push）。
+
+## 12. 第六轮：multilabel_margin_loss 的 membership 改为 scatter
+
+### 12.1 算子侧改动（ntops.lab `9f86fe4`）
+
+`multilabel_margin_loss` 原先用一个 3D one-hot 归约 kernel 计算 membership，
+对 `rows*classes**2 = 524288` 个元素做比较归约，单独耗时 45.34us；
+叠加 score/partial/reduce 后总共 120.8us（0.053x），是全量最大离群点。
+
+观察 membership 等价于把 target 中有效的标签位置散射到 bool 掩码，
+改为 `torch.zeros_like(x, dtype=bool).scatter_(1, target.clamp(min=0), target>=0)`，
+保留已验证的 score / partial / reduce kernel。结果逐位一致（err 4.8e-07），
+算子锚点 120.8us → 88.6us（0.053x → 0.077x）。
+
+### 12.2 未采纳的尝试（如实记录）
+
+- 将 score/membership/partial 融合为单 kernel：Ninetoothed 前端把 `[:, None]`
+  广播降级为带标量体的索引循环；改用原生 3D expand/flatten 布局时，
+  多总结约在 `BLOCK=256` 下被错误地折叠为整段累加，结果不正确。
+- 3D 单 kernel bmm：`a[k]` 在应用函数中索引的是 batch 维而非 K-tile 维，
+  batch=1 正确、batch=4 错误（err 0.36）；需要更复杂的 dtype squeeze 才能
+  把 K-tile 维度暴露给循环，暂缓。
+- depthwise conv 通道折进 batch：单个 `_conv2d` 会把全部 4 个 weight 应用到
+  每个 batch，输出变成 (4,4,8,8) 而非 (1,4,8,8)，语义不符。
