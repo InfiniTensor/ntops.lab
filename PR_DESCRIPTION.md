@@ -424,3 +424,10 @@ scatter 版本最初把 padding(-1) clamp 到 0 写回 membership，
 改为把 padding 路由到额外的哑元列再切掉；`spec.check()` 的
 classes=16 与 classes=10 现均通过（classes=10 在原实现上也失败，err 0.58），
 算子锚点性能不变（88.6us）。
+
+### 12.5 最终验证（`bench/all_ops_final_v5.json`）
+
+1124/1124 正确；NT 总耗时 8.906ms，中位加速比 1.417x，
+≥1.05x 663 个，<0.5x 46 个。与 v4 的差异属运行间噪声，无真实回归。
+累计本地提交：ninetoothed `bb7446d`/`a1460ca`/`a381d1e`/`bee0fa6`/`c34a46c`，
+ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`/`3737dfe`/`b08daee`/`c27b13b`（均未 push）。
