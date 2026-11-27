@@ -90,9 +90,15 @@ def run(*inputs, reduction="none"):
     out = torch.empty((x.shape[0],), device=x.device, dtype=x.dtype)
     # Membership is a scatter of the labelled positions.  The previous
     # one-hot 3D reduction processed rows*classes**2 elements for the same
-    # result and dominated this operator's runtime.
-    membership = torch.zeros_like(x, dtype=torch.bool)
-    membership.scatter_(1, target.clamp(min=0), target >= 0)
+    # result and dominated this operator's runtime.  Padding (-1) is routed
+    # to an extra dummy column so it cannot overwrite a valid label 0.
+    valid = target >= 0
+    extended = torch.zeros(
+        (x.shape[0], classes + 1), device=x.device, dtype=torch.bool
+    )
+    index = torch.where(valid, target, classes)
+    extended.scatter_(1, index, True)
+    membership = extended[:, :classes]
     _score_kernel(classes)(x, target, score)
     _partial_kernel(classes)(x, target, score, membership, partial)
     _reduce_kernel(classes)(partial, out, classes)
