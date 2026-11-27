@@ -271,3 +271,71 @@ dump 最差算子的 Triton 产物（`bench/kernels/`）后确认，真实最差
 按绝对延迟下降排序，前四名依次是 `gumbel_softmax`（-229us，编译器 pass）、
 `embedding`（-215us）、`embedding_bag`（-95us）、`multilabel_margin_loss`（-65us）。
 `eye` / `eye_m` 的“149x”来自 9.1 节的计时修正，**不是性能优化**。
+
+## 10. 第四轮：动态宽度短归约批处理 + 通用掩码修正 + 单点融合
+
+本轮全部改动均为本地提交，未进行远程推送或 PR。
+
+### 10.1 编译器通用 pass：动态宽度短行归约批处理（ninetoothed `bb7446d`）
+
+短行归约原本固定每行一个 program；增加自动调优的 `NT_REDUCTION_ROWS` 后在
+launch 时按 block 宽度自适应选择 `max(1, min(8, 1024 // block))` 行/CTA，
+并让 tail 行掩码与 store 掩码分离。越界 lane 用 `% pairs.shape[0]` 钳制读取，
+输出仍由输出 tile 的 mask 保证正确。仅在 `parallel_shape == ("1",)` 且宽度为
+非十进制符号维度时启用，避免影响静态宽度归约。
+
+177 个归约算子定点复测（`bench/red_dynamic_check.json`）：全部正确，
+169/177 提升 >5%，仅 1 个 >5% 回退；中位加速比 **0.85x → 2.33x**，
+归约类总耗时 **2.23ms → 0.93ms**。代表：`aminmax` 5.85x、`var_mean` 5.35x、
+`var` 4.98x、`std` 4.87x、`mean` 4.62x、`sum` 4.09x。
+
+全量复测（`bench/all_ops_after_batching.json`，1124/1124 正确）：
+中位加速比 **1.000x → 1.372x**，NT 总耗时 **11.771ms → 10.012ms**，
+≥1.05x 算子 **543 → 636**，<0.5x 算子 **81 → 57**；归约类中位 0.85x → 2.35x。
+
+### 10.2 编译器通用修正：扁平 elementwise 掩码（ninetoothed `a1460ca`）
+
+`_flat_elementwise_mask` 用纯字符串比较判断 `outer_index * T + value_0`
+的 round-trip，而模板偏移通常渲染成 `((outer_index * T) + value_0)`，
+导致判定失败、每个元素都保留六条带除法的坐标检查。归一化多余括号后，
+生成的 kernel 恢复单一 `index < extent` 掩码（`ld.global.v4` / `st.global.v4`），
+仓库原有回归测试 `test_emit_simplify.py` 由失败转为通过；
+30 个锚定算子结果全部正确、运行时中性（±2%）。
+
+### 10.3 算子侧：推理恒等算子直接别名（ntops.lab `5f8e393`）
+
+`positive` / `dropout` / `alpha_dropout` / `dropout1d` / `dropout2d` /
+`dropout3d` / `feature_alpha_dropout` 在 `training=False`（或 `p=0`）时
+PyTorch 本身返回输入别名；直接返回输入，不再启动全张量拷贝 kernel。
+7 个算子加速比由 **0.04–0.13x → 1.00x**，`positive_out` 保持写 out 不变。
+
+### 10.4 算子侧：pdist 单 kernel（ntops.lab `5f8e393`）
+
+用缓存的上三角 pair 表 + 一个 Ninetoothed kernel 取代 28 次
+`pairwise_distance` + `torch.cat`。单 kernel 内按 pair 读 i/j，静态展开
+64 个维度累加平方差；pad lane 由输出 tile mask 保证正确。
+加速比 **0.06x → 0.45x**（38.1us → 5.0us），通过 `n=8/9/16` 正确性检查。
+
+### 10.5 未采纳的尝试（如实记录）
+
+- multilabel_margin_loss 单 kernel：编译成功但前端把 Python 标量 `k`
+  广播到行/列两个坐标维，结果错误；改为 3D 展开视图则产生非法显存访问。
+  保留现有 4 kernel 实现（0.05x）。
+- mask 简化后 PTX 从 v2 变 v4，但 30 个锚定 pointwise 算子计时未变，
+  说明该处瓶颈是带宽而非整数运算；裸 Triton copy 上限约 8.5us，
+  NT copy 约 10.4us，余量有限。
+- TileLang attention 的 stride 符号缺失已单独修复（`a381d1e`），不再列为未解决项。
+
+### 10.6 第二轮最终全量结果（`bench/all_ops_final_v2.json`）
+
+1124/1124 正确。相对最初基线：中位加速比 **0.981x → 1.370x**，
+NT 总耗时 **12.791ms → 9.960ms**，≥1.05x **526 → 633** 个，
+<0.5x **113 → 49** 个；相对第一轮最终（11.771ms / 1.000x）再降约 15%。
+
+单算子最大下降：`pdist` 38.1us → 5.0us；七个恒等算子 4–11us → 0.5us。
+归约类总耗时 2.23ms → 0.90ms、中位 0.85x → 2.34x（动态批处理）。
+TileLang 后端的 attention 未定义 stride 符号问题也已修复，
+`tests/test_tilelang_optimizations.py` 5/5 通过。
+
+提交：ninetoothed `bb7446d` / `a1460ca` / `a381d1e`，ntops.lab `5f8e393`，
+全部本地提交，未推送、未提交远程 PR。
