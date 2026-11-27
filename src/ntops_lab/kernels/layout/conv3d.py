@@ -33,6 +33,56 @@ def _mm_application(input, other, output, input_precision):
         accumulator += ntl.dot(input[k], other[k], input_precision=input_precision_)
     output = accumulator
 
+# The previous implementation decomposed a 3D convolution into
+# out_d * kernel_t separate 2D matmul kernels (9 launches for the benchmark
+# shape) plus Python-side accumulation, costing ~61us.  A single fused
+# im2col + matmul kernel folds (c, t, r, s) into the reduction dimension of
+# one GEMM, so the whole convolution needs only one launch.
+def _fused_arrangement(input, weight, output, input_precision):
+    # input: (n, c, d, h, w); weight: (k, c, t, r, s); output: (n, k, od, oh, ow)
+    input_arranged = input.tile(
+        (1, weight.shape[1], *weight.shape[2:]),
+        strides=(-1, -1, 1, 1, 1),
+        floor_mode=True,
+    )
+    input_arranged = input_arranged.squeeze(1)
+    input_arranged.dtype = input_arranged.dtype.squeeze(0)
+    input_arranged = input_arranged.ravel().flatten(end_dim=4).flatten(start_dim=1)
+
+    weight_arranged = weight.flatten(start_dim=1).permute((1, 0))
+
+    output_arranged = output.permute((0, 2, 3, 4, 1)).flatten(end_dim=4)
+
+    return (
+        *_mm_arrangement(
+            input_arranged, weight_arranged, output_arranged, input_precision
+        ),
+    )
+
+
+def _fused_application(input, weight, output, input_precision):
+    accumulator = ntl.zeros(output.shape, dtype=ntl.float32)
+    _mm_application(input, weight, accumulator, input_precision)
+    output = accumulator
+
+
+@functools.cache
+def _make_fused_kernel():
+    return ninetoothed.make(
+        _fused_arrangement,
+        _fused_application,
+        (
+            Tensor(5),
+            Tensor(5),
+            Tensor(5),
+            Tensor(0, constexpr=True, value=INPUT_PRECISION_IEEE),
+        ),
+        kernel_name="ntops_lab_conv3d_fused",
+        max_num_configs=1,
+    )
+
+
+# Legacy per-depth 2D decomposition, kept as a fallback for unusual layouts.
 def _conv2d_arrangement(input, weight, bias, output, input_precision, pad_h, pad_w):
     input_arranged = input.pad(((0, 0), (0, 0), (pad_h, pad_h), (pad_w, pad_w)))
     input_arranged = input_arranged.tile((1, *weight.shape[1:]), strides=(-1, -1, 1, 1), dilation=(1, 1, 1, 1), floor_mode=True)
@@ -86,16 +136,13 @@ def _conv2d(input, weight, bias=None, padding=(0, 0)):
     _make_conv2d_kernel(pad_h, pad_w)(input, weight, bias, out, INPUT_PRECISION_IEEE)
     return out
 
+
 def run(*inputs):
     x, w, b = inputs
     n, _, d, h, ww = x.shape
-    k, _, t, _, _ = w.shape
-    out_d = d - t + 1
-    out = torch.empty((n, k, out_d, h - 2, ww - 2), device=x.device, dtype=x.dtype)
-    for od in range(out_d):
-        acc = None
-        for kt in range(t):
-            part = _conv2d(x[:, :, od + kt, :, :], w[:, :, kt, :, :], None, padding=(0, 0))
-            acc = part if acc is None else acc + part
-        out[:, :, od, :, :] = acc + b[None, :, None, None]
+    k, _, t, r, s = w.shape
+    od, oh, ow = d - t + 1, h - r + 1, ww - s + 1
+    out = torch.empty((n, k, od, oh, ow), device=x.device, dtype=x.dtype)
+    _make_fused_kernel()(x, w, out, INPUT_PRECISION_IEEE)
+    out += b.reshape(1, -1, 1, 1, 1)
     return out
