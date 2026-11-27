@@ -207,3 +207,55 @@ pointwise 中位 **1.037x**（457 算子）、creation 中位 1.317x，
 
 **归因说明**：softmax 家族的大幅收益来自本地另一提交（动态归约调度修复）
 与 CSE pass，不属于发射器改动；发射器改动只对 Triton 后端生效。
+
+---
+
+## 9. 第三轮：按性能排行优化（最差优先）
+
+### 9.1 评测方法修正（重要）
+
+按 speedup 升序排查最差算子时发现，排行榜里 `eye` / `eye_m` / `zero_` 等
+**无张量输入**算子被严重误测：`benchmark_kernel` 从参数推断设备，取不到
+CUDA 设备就退回 CPU 计时，测到的是 Python 派发延迟。对照实验（`bench/eye_probe.py`）：
+直接测生成 kernel 约 0.00176ms，原脚本测 `spec.run` 为 0.26ms；加 CUDA anchor
+后为 0.00177ms、PyTorch 0.00261ms，即真实为 **1.48x**（快于 PyTorch），
+而非原榜的 0.046x。`bench/all_ops_baseline.py` 已修正：空输入调用加 dummy
+CUDA 张量作 anchor 保证仍走 CUDA graph 计时。有张量输入的算子数据不受影响。
+
+### 9.2 编译器通用优化：`cf3a52c` mask 合取化简
+
+生成的边界 mask 由程序 mask、view mask 和每个坐标两条边界检查拼成，
+tile/广播布局会把同一检查重复贡献多次。`ssa.py` 新增 `_simplify_mask`：
+展开嵌套 `&`、去重、折叠常量真比较、删除可证明非负的 `(expr) >= 0`。
+这是幂等、无副作用的布尔改写，不改变任何元素是否启用。
+
+效果（embedding kernel 生成源码）：**52646 → 28121 字符（-47%）**，
+`//` 547→277、`%` 301→142、`>= 0` 127→31；14 个被测算子全部正确、
+无性能回退也没有加速（Triton/LLVM 已把重复整数除法 CSE 掉）。
+新增 `tests/test_mask_conjunction_simplify.py`。
+
+### 9.3 瓶颈定位与「为何不能做通用 pass」
+
+dump 最差算子的 Triton 产物（`bench/kernels/`）后确认，真实最差算子是
+`embedding`(0.032x) / `multilabel_margin_loss`(0.036x) /
+`embedding_bag`(0.049x) / `fractional_max_pool2d`(0.054x)，共同模式是
+**one-hot 乘加 gather**：`sum(x * (idx == offsets))` 对每个输出扫描整个
+类目维，比直接 gather 多 O(classes) 倍工作量。
+
+在 `cross_entropy` 的 SSA 中验证过：`cmp.eq(target_ids, class_ids)` 两侧的
+`access_templates` / `view_shape` / `layout_operations` 完全相同，前端与 SSA
+都**无法区分**哪侧是数据相关索引、哪侧是坐标，因此把 `sum(where(...))`
+自动改写成 `tl.load` 不能用通用 pass 安全实现。该变换需要算子作者的语义。
+
+### 9.4 算子侧直接指针 load（配合编译器既有 `data_ptr`/`stride`/`ntl.load` 能力）
+
+- `embedding`（`83cf1e1`）：**0.2136ms → 0.0020ms（0.032x → 3.46x）**，
+  反超 PyTorch 约 3 倍；通过 `(64,16)` / `(96,24)` 多 shape 检查。
+- `nll_loss`（`83cf1e1`）：**0.0206ms → 0.0013ms（0.13x → 1.95x）**；
+  通过 `classes=4/7` 检查。
+- `multilabel_margin_loss` score kernel（`6b82a7e`）：直接 gather + padding
+  掩码，**0.1906ms → 0.1294ms（0.036x → 0.05x）**；通过 `classes=16/10` 检查。
+
+以上均为单点大幅提速、无正确性回退。剩余 `embedding_bag` /
+`fractional_max_pool2d` / `pdist` 的瓶颈为复杂索引与多 kernel 发射，
+`embedding_bag` 的三维 gather 因 row-vector reduction 域不匹配暂未进一步优化。
