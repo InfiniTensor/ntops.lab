@@ -450,3 +450,14 @@ ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`/`3737dfe`/
 做翻转权重的普通 3D 卷积：`F.pad` + `w.flip().permute()` 后复用上面的
 融合 conv3d kernel。结果 114.9us → 14.5us（0.355x → 2.84x），
 `spec.check()` 误差为 0。
+
+### 13.3 第七轮全量数据（`bench/all_ops_final_v6.json`）
+
+1124/1124 正确；NT 总耗时 8.868ms，中位加速比 1.425x，
+≥1.05x 670 个，<0.5x 47 个。layout 类总耗时下降 145us
+（conv3d/conv_transpose3d 贡献），其余类别约 1.1x 的上升属运行间噪声，
+逐算子对比无真实回归。
+
+累计本地提交：ninetoothed `bb7446d`/`a1460ca`/`a381d1e`/`bee0fa6`/`c34a46c`，
+ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`/`3737dfe`/
+`b08daee`/`c27b13b`/`734474f`/`a6eb6ba`/`3aa3810`（均未 push）。
