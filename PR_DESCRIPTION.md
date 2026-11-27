@@ -431,3 +431,22 @@ classes=16 与 classes=10 现均通过（classes=10 在原实现上也失败，e
 ≥1.05x 663 个，<0.5x 46 个。与 v4 的差异属运行间噪声，无真实回归。
 累计本地提交：ninetoothed `bb7446d`/`a1460ca`/`a381d1e`/`bee0fa6`/`c34a46c`，
 ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`/`3737dfe`/`b08daee`/`c27b13b`（均未 push）。
+
+## 13. 第七轮：conv3d / conv_transpose3d 单 kernel 融合
+
+### 13.1 conv3d（`a6eb6ba`）
+
+旧实现把 3D 卷积拆成 `out_d * kernel_t` 个独立 2D matmul kernel
+（benchmark 形状 9 次发射）+ Python 累加，耗时 61us（0.155x）。
+把 `(c, t, r, s)` 折进单个 GEMM 的归约维度：用 `tile` 做 3D im2col，
+`flatten` 成 `(out_spatial, c*t*r*s)`，权重 flatten 成 `(k, c*t*r*s)`，
+一次 `ntl.dot` 完成。结果 61.3us → 8.6us（0.155x → 1.10x），
+`spec.check()` 误差为 0。bias 用一次 PyTorch 广播加法补回。
+
+### 13.2 conv_transpose3d（`a6eb6ba`）
+
+旧实现用 `d * kd` 个 2D 卷积 + scatter-add（12 次发射 + Python 循环），
+耗时 115us（0.355x）。stride=1 时 transposed conv 等价于对零填充输入
+做翻转权重的普通 3D 卷积：`F.pad` + `w.flip().permute()` 后复用上面的
+融合 conv3d kernel。结果 114.9us → 14.5us（0.355x → 2.84x），
+`spec.check()` 误差为 0。
