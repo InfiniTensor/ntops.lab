@@ -407,3 +407,12 @@ ntops.lab `5f8e393` / `fd5fd32` / `c50ec88`（全部本地，未 push）。
   把 K-tile 维度暴露给循环，暂缓。
 - depthwise conv 通道折进 batch：单个 `_conv2d` 会把全部 4 个 weight 应用到
   每个 batch，输出变成 (4,4,8,8) 而非 (1,4,8,8)，语义不符。
+
+### 12.3 第六轮全量数据（`bench/all_ops_final_v4.json`）
+
+1124/1124 正确，NT 总耗时 8.936ms，中位加速比 1.428x。逐算子对比
+`bench/all_ops_final_v3.json`，除 `multilabel_margin_loss`（120.8→88.4us）
+外无真实回归；`ge1.05`/`lt0.5` 的 ±3 漂移属运行间噪声。
+
+累计本地提交：ninetoothed `bb7446d`/`a1460ca`/`a381d1e`/`bee0fa6`/`c34a46c`，
+ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`（均未 push）。
