@@ -8,7 +8,7 @@ from ninetoothed import Tensor
 
 @functools.cache
 def _score_kernel(classes):
-    def score_arrangement(x, target, class_ids, score):
+    def score_arrangement(x, target, score):
         return x, target, score.tile((1, classes))
 
     def score_application(x, target, score):
@@ -28,27 +28,8 @@ def _score_kernel(classes):
     return ninetoothed.make(
         score_arrangement,
         score_application,
-        (Tensor(2), Tensor(2, other=-1), Tensor(2), Tensor(2)),
+        (Tensor(2), Tensor(2, other=-1), Tensor(2)),
         kernel_name=f"ntops_lab_multilabel_margin_loss_score_c{classes}",
-        max_num_configs=1,
-    )
-
-
-@functools.cache
-def _membership_kernel(classes):
-    def membership_arrangement(target, class_ids, membership):
-        target_arr = target[:, None, :].expand((-1, classes, -1)).flatten(end_dim=2)
-        class_arr = class_ids[:, :, None].expand((-1, -1, classes)).flatten(end_dim=2)
-        return target_arr.tile((1, classes)), class_arr.tile((1, classes)), membership.flatten().tile((1,))
-
-    def membership_application(target, class_ids, membership):
-        membership = ntl.sum(target == class_ids, axis=1) > 0
-
-    return ninetoothed.make(
-        membership_arrangement,
-        membership_application,
-        (Tensor(2, other=-1), Tensor(2), Tensor(2)),
-        kernel_name=f"ntops_lab_multilabel_margin_loss_membership_c{classes}",
         max_num_configs=1,
     )
 
@@ -104,13 +85,15 @@ def run(*inputs, reduction="none"):
     if reduction != "none":
         raise ValueError("multilabel_margin_loss currently supports reduction='none'")
     classes = x.shape[1]
-    class_ids = torch.arange(classes, device=target.device, dtype=target.dtype).view(1, classes).repeat(x.shape[0], 1)
     score = torch.empty_like(x)
-    membership = torch.empty_like(x, dtype=torch.bool)
     partial = torch.empty_like(x)
     out = torch.empty((x.shape[0],), device=x.device, dtype=x.dtype)
+    # Membership is a scatter of the labelled positions.  The previous
+    # one-hot 3D reduction processed rows*classes**2 elements for the same
+    # result and dominated this operator's runtime.
+    membership = torch.zeros_like(x, dtype=torch.bool)
+    membership.scatter_(1, target.clamp(min=0), target >= 0)
     _score_kernel(classes)(x, target, score)
-    _membership_kernel(classes)(target, class_ids, membership)
     _partial_kernel(classes)(x, target, score, membership, partial)
     _reduce_kernel(classes)(partial, out, classes)
     return out
