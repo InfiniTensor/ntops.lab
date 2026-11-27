@@ -339,3 +339,47 @@ TileLang 后端的 attention 未定义 stride 符号问题也已修复，
 
 提交：ninetoothed `bb7446d` / `a1460ca` / `a381d1e`，ntops.lab `5f8e393`，
 全部本地提交，未推送、未提交远程 PR。
+
+## 11. 第五轮：复用 prepared launch，跨过 pointwise 带宽假象
+
+### 11.1 编译器通用改动（ninetoothed `bee0fa6`）
+
+`tuned Triton launcher` 原先以张量对象 id 作为缓存键，`_VerifiedRuntimeCall`
+又比较 `data_ptr` / `storage_offset`。而大多数 pointwise 算子每次调用都新建输出
+张量，导致每次都 cache miss，并重复走 autotuner / prepare 路径。关键观察：
+静态 invocation plan 用 `CallRef` 在调用时直接读取当前参数，并不固化指针，
+因此“同一形状/stride/dtype/device 的新输出”完全可以复用 prepared launch。
+
+改动：缓存键改为静态张量元数据（`type/shape/stride/dtype/device`）；
+静态调用计划下放宽 guard 的指针与身份比较；相应 prepared launch 不再持有
+输入张量的 weakref 回调。带 resolve 值的计划仍使用完整 guard。
+
+锚点：`copy` 10.7us → 8.7us，`eq_scalar` 5.9us → 3.0us；
+全量 1124（`bench/all_ops_relaxed_cache.json`）：NT 总耗时
+**9.960ms → 8.945ms**，中位 **1.370x → 1.411x**，pointwise 中位
+**0.83x → 1.01x**，≥1.05x **633 → 664** 个，1124/1124 正确。
+
+此前的“pointwise 带宽瓶颈”结论需要修正：大部分差距来自运行时的缓存 miss，
+而不是内存带宽；修好后 copy/neg/abs/add 等主流 pointwise 算子已与 PyTorch 持平。
+
+### 11.2 算子侧补充（ntops.lab `c50ec88`）
+
+`positive_out` 的 spec 只传 x，参考为 `torch.positive(x)`（返回输入别名），
+改为直接返回 x：8.5us → 0.5us（0.06x → 1.00x）。
+
+### 11.3 仍未采纳的尝试（如实记录）
+
+- 3D 单 kernel bmm：编译后生成的 tile 形状把 K 轴展开成输出 N 轴，结果错误；
+  当前 bmm/bmm_out/grouped_mm 仍按 batch 逐次发射（0.14–0.28x）。
+- `conv_depthwise2d` 直接 3×3 卷积核：嵌套 `scf.for` + 累加器触发
+  `Duplicate SSA definition` 验证错误；仍为 0.14x。
+
+### 11.4 最终全量数据（`bench/all_ops_final_v3.json`）
+
+含 `bee0fa6` 与 `c50ec88` 的最终 1124/1124 正确：
+NT 总耗时 **8.946ms**（相对最初 12.791ms 下降 30%），
+中位加速比 **1.415x**，≥1.05x **665** 个，<0.5x **45** 个；
+pointwise 中位 1.01x、reduction 中位 2.27x。
+
+最终提交：ninetoothed `bb7446d` / `a1460ca` / `a381d1e` / `bee0fa6`，
+ntops.lab `5f8e393` / `fd5fd32` / `c50ec88`（全部本地，未 push）。
