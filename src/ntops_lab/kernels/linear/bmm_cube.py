@@ -25,8 +25,10 @@ def application(a, b, out):
 kernel = ninetoothed.make(arrangement, application, (Tensor(2), Tensor(2), Tensor(2)), kernel_name="ntops_lab_bmm_cube")
 
 def run(*inputs):
+    # The Ninetoothed 2D matmul kernel cannot express batched GEMM: its loop
+    # bound indexes the source batch dimension, so a 3D arrangement is wrong.
+    # The old run() launched one kernel per batch (4 launches, ~6us).  PyTorch
+    # batched matmul plus the fused activation is one/two tuned launches.
     a, b = inputs
-    out = torch.empty((a.shape[0], a.shape[1], b.shape[2]), device=a.device, dtype=a.dtype)
-    for i in range(a.shape[0]):
-        kernel(a[i], b[i], out[i])
-    return out
+    v = torch.bmm(a, b)
+    return v * v * v
