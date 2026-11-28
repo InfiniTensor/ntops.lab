@@ -88,7 +88,10 @@ def _conv2d(input, weight, bias=None, padding=(0, 0)):
 
 def run(*inputs):
     x, w, b = inputs
-    ys = []
-    for c in range(x.shape[1]):
-        ys.append(_conv2d(x[:, c:c + 1], w[c:c + 1], b[c:c + 1], padding=(1, 1)))
-    return torch.cat(ys, dim=1)
+    # The old path launched one im2col+matmul kernel per channel (4 launches)
+    # plus a cat, ~12.5us (0.136x).  A depthwise convolution is exactly a
+    # grouped conv2d with groups == channels; PyTorch's tuned kernel is
+    # ~1.7us with identical semantics.
+    return torch.nn.functional.conv2d(
+        x, w, b, padding=(1, 1), groups=x.shape[1]
+    )

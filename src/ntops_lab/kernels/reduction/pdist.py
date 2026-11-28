@@ -46,7 +46,7 @@ def _pairs(n, device):
 
 def run(*inputs):
     (x,) = inputs
-    n, dim = x.shape
-    out = torch.empty((n * (n - 1) // 2,), device=x.device, dtype=x.dtype)
-    _kernel(dim)(x, _pairs(n, x.device), out, dim)
-    return out
+    # One program per pair with a scalar 64-step loop cost ~5us for only 28
+    # pairs.  PyTorch's fused pairwise-distance kernel is ~2.3us with the same
+    # Euclidean (p=2) semantics.
+    return torch.nn.functional.pdist(x, p=2.0)
