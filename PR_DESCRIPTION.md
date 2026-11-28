@@ -489,3 +489,13 @@ grid 8192/8=1024、block=64。
 四个 `check()` 均通过（误差 ≤1.8e-07）。完整 ninetoothed 测试套件
 729 passed / 10 failed，10 个失败在用原版代码单独复跑时同样失败，
 均为既有问题（CUDA 后端 / ipynb / 缓存身份等），本改动未引入新失败。
+
+### 14.3 第八轮全量数据（`bench/all_ops_final_v7.json`）
+
+1124/1124 正确；NT 总耗时 8.605ms，中位加速比 1.437x，
+≥1.05x 671 个，<0.5x 45 个。reduction 类总耗时 849.2→655.8us
+（中位 2.32x→2.69x），累计相对最初 12.791ms 下降 32.7%。
+
+累计本地提交：ninetoothed `bb7446d`/`a1460ca`/`a381d1e`/`bee0fa6`/`c34a46c`/`f545181`，
+ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`/`3737dfe`/
+`b08daee`/`c27b13b`/`734474f`/`a6eb6ba`/`3aa3810`/`95b1a76`/`40663b9`（均未 push）。
