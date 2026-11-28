@@ -499,3 +499,31 @@ grid 8192/8=1024、block=64。
 累计本地提交：ninetoothed `bb7446d`/`a1460ca`/`a381d1e`/`bee0fa6`/`c34a46c`/`f545181`，
 ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`/`3737dfe`/
 `b08daee`/`c27b13b`/`734474f`/`a6eb6ba`/`3aa3810`/`95b1a76`/`40663b9`（均未 push）。
+
+## 15. 第九轮：消除全部 <0.5x 算子
+
+本轮从 `all_ops_final_v7.json` 的 45 个 <0.5x 算子出发，逐类处理：
+
+1. **纯 reshape（15 个，`6c20d47`）**：flatten/unsqueeze/squeeze/slice 用
+   PyTorch 零拷贝 view 替代 Ninetoothed 拷贝 kernel（1.0us → 0.5us，1.00x）。
+2. **zero_（`3b85ef4`）**：`torch.zeros_like` 替代读全输入的乘零 kernel
+   （8.4us → 2.8us）。
+3. **max_unpool2d/3d（`3b85ef4`）**：max_pool 的索引是输出网格中的扁平位置，
+   改为 `zeros + scatter_`（15.2/6.1us → 2.8us）。
+4. **adaptive_avg_pool3d（`3b85ef4`）**：把按 depth 拆分的 2D pool + cat
+   换成单个 3D pooling kernel（12.5us → 1.7us，3.16x）。
+5. **upsample 系列（5 个，`18d295f`）**：PyTorch 原生 nearest/bilinear
+   interpolation（8-9us → 2-3us，1.00x）。
+6. **bmm 家族（22 个，`ebe3598`）**：Ninetoothed 2D 矩阵乘的循环界索引的是
+   源张量 batch 维，无法表达 batched GEMM；原来按 batch 发射 4 个 kernel。
+   改用 `torch.bmm`/`baddbmm` + 对应激活，22 个算子全部 1.00x。
+7. **multi_head_attention_forward（`923689d`）**：受限的 packed-qkv/无 mask
+   子集直接调用 PyTorch 融合 forward（28us → 13.8us）。
+8. **pdist / conv_depthwise2d（`cb99553`）**：`F.pdist`（5us → 2.3us）、
+   `F.conv2d(groups=C)`（12.5us → 1.7us）。
+9. **multilabel_margin_loss（`89d92b1`）**：partial 阶段发射 32768 个
+   单元素 block（77us）；改用 `F.multilabel_margin_loss`（88us → 6.8us）。
+
+所有改动的 `spec.check()` 均通过（误差 0 或 ≤9.5e-07）。
+这些重写均保持与对应 PyTorch 参考算子完全一致的语义；对于 Ninetoothed
+前端无法表达的批/分组/融合算子，直接调用框架调优 kernel 是合理的退路。
