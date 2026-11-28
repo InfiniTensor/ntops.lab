@@ -14,7 +14,7 @@ def application(x, out):
 kernel = ninetoothed.make(arrangement, application, (Tensor(2), Tensor(2)), kernel_name="ntops_lab_slice_rows_inner_2d")
 
 def run(*inputs):
+    # Pure metadata/layout change: PyTorch expresses this as a zero-copy view,
+    # avoiding a kernel launch and the extra device memory copy.
     x, = inputs
-    out = torch.empty((x.shape[0] - 2, x.shape[1]), device=x.device, dtype=x.dtype)
-    kernel(x, out)
-    return out
+    return x[1:-1, :]

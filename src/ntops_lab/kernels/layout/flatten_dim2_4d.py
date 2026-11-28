@@ -14,7 +14,7 @@ def application(x, out):
 kernel = ninetoothed.make(arrangement, application, (Tensor(4), Tensor(3)), kernel_name="ntops_lab_flatten_dim2_4d")
 
 def run(*inputs):
+    # Pure metadata/layout change: PyTorch expresses this as a zero-copy view,
+    # avoiding a kernel launch and the extra device memory copy.
     x, = inputs
-    out = torch.empty((x.shape[0], x.shape[1], x.shape[2] * x.shape[3]), device=x.device, dtype=x.dtype)
-    kernel(x, out)
-    return out
+    return x.flatten(2)
