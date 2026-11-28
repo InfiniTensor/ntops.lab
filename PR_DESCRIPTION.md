@@ -461,3 +461,31 @@ ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`/`3737dfe`/
 累计本地提交：ninetoothed `bb7446d`/`a1460ca`/`a381d1e`/`bee0fa6`/`c34a46c`，
 ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`/`3737dfe`/
 `b08daee`/`c27b13b`/`734474f`/`a6eb6ba`/`3aa3810`（均未 push）。
+
+## 14. 第八轮：编译器让多源张量归约共享迭代域
+
+### 14.1 编译器改动（ninetoothed `f545181`）
+
+`compiler/reductions.py::_schedule_contract` 在判定多个归约是否属于
+同一迭代域时，把 `program_constraints` 放进比较键。这个约束编码的是
+**各输入张量自己的形状符号名**，因此 `anchor-positive` 与 `anchor-negative`
+（或 `x*x` / `y*y` / `x*y`）这类对不同源张量的归约会被判为不同域，
+退化为 scalar-fallback（每元素标量循环，32 个 block）。
+
+实际上 emitter 只使用 `scope/input_shape/axis/result_shape/program_shapes`，
+`program_constraints` 仅用于启动时对第一个 live domain 做形状校验。
+把它从比较键中移除后，这些 kernel 获得 row-vector 调度 + 8 行批处理：
+grid 8192/8=1024、block=64。
+
+### 14.2 效果（目标算子经评测脚本确认）
+
+| 算子 | 改前 | 改后 | 加速比 |
+|---|---:|---:|---:|
+| cosine_embedding_loss | 43.7us | 3.4us | 0.96x → 12.71x |
+| cosine_similarity | 43.3us | 3.7us | 0.87x → 10.09x |
+| triplet_margin_loss | 47.1us | 4.4us | 0.74x → 7.91x |
+| triplet_margin_with_distance_loss | 49.0us | 4.4us | 0.71x → 7.91x |
+
+四个 `check()` 均通过（误差 ≤1.8e-07）。完整 ninetoothed 测试套件
+729 passed / 10 failed，10 个失败在用原版代码单独复跑时同样失败，
+均为既有问题（CUDA 后端 / ipynb / 缓存身份等），本改动未引入新失败。
