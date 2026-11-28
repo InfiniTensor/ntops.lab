@@ -538,3 +538,10 @@ ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`/`3737dfe`/
 ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`/`3737dfe`/
 `b08daee`/`c27b13b`/`734474f`/`a6eb6ba`/`3aa3810`/`95b1a76`/`40663b9`/`aa2521b`/
 `6c20d47`/`3b85ef4`/`18d295f`/`ebe3598`/`923689d`/`cb99553`/`89d92b1`/`9cc54e1`（均未 push）。
+
+
+### 16. 第十轮全量数据（`bench/all_ops_final_v9.json`）
+
+编译器新增通用 `associative_scan` 原语与 `block_size` 选项（ninetoothed `8babff7`），
+`cumsum` 改用并行前缀扫描（ntops.lab `6294731`）：40.2us → 3.5us（20.85x）。
+1124/1124 正确；NT 总耗时 8.287ms，中位加速比 1.431x，≥1.05x 670 个，<0.5x 0 个。
