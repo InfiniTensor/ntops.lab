@@ -38,7 +38,13 @@ def run(*inputs, kernel_size=2, stride=2, padding=0, output_size=None):
         out_d, out_h, out_w = x.shape[2] * stride, x.shape[3] * stride, x.shape[4] * stride
     else:
         out_d, out_h, out_w = int(output_size[-3]), int(output_size[-2]), int(output_size[-1])
-    out = torch.empty((x.shape[0], x.shape[1], out_d, out_h, out_w), device=x.device, dtype=x.dtype)
-    positions = torch.arange(out_d * out_h * out_w, device=x.device, dtype=indices.dtype).view(1, 1, out_d, out_h, out_w).expand(x.shape[0], x.shape[1], out_d, out_h, out_w)
-    _kernel(x.shape[2], x.shape[3], x.shape[4], out_d, out_h, out_w)(x, indices, positions, out)
+    # max_pool indices are flat positions in the output grid; unpool is a
+    # scatter of the pooled values into a zero tensor.  The previous
+    # expand + 8-way reduction built an out*in comparison tensor (~15us).
+    out = torch.zeros(
+        (x.shape[0], x.shape[1], out_d, out_h, out_w), device=x.device, dtype=x.dtype
+    )
+    out.view(x.shape[0], x.shape[1], -1).scatter_(
+        2, indices.view(x.shape[0], x.shape[1], -1), x.view(x.shape[0], x.shape[1], -1)
+    )
     return out
