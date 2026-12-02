@@ -611,3 +611,61 @@ ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`/`3737dfe`/
 
 **结论**：平台缺口从 5 个减到 4 个；Ascend 侧当前是"正确性可用、性能待优化"状态，
 不能把 NVIDIA 侧的加速比外推到 Ascend。
+
+---
+
+## 19. 第十轮：AscendC 通用扁平 elementwise 向量化（2026-12-02）
+
+> 该 910B2 机器在评测后已销毁，全部数据留存于 `bench/ASCEND_VECTOR_RESULTS.md`。
+
+### 19.1 做法（通用编译器优化，非算子特判）
+在 `backends/emitters/ascendc.py` 中把原先只支持 `add/mul` 的专用向量路径，替换为
+**任意无循环、单 store 的扁平 SSA 图**通用降级 `_vector_flat_plan`：
+
+- 算术/一元数学映射到计数器模式向量原语（`Add/Sub/Mul/Div/Max/Min/And/Or/Xor`、
+  `Adds/Muls/Maxs/Mins`、`Exp/Ln/Sqrt/Sin/Cos/Tanh/Abs/Floor/Ceil/Rsqrt/Reciprocal`）；
+- `Compare/Compares` 产生 uint8 位掩码，`Select` 以模式 2（`VSEL_TENSOR_TENSOR_MODE`）
+  消费，因此 `where`/嵌套三目链也能向量化；
+- 按活跃期复用 UB 槽位（值区/掩码区分开），tile 在 UB 预算内自动放大到 4096 元素
+  （冠军 FP32 Add 的 tile）；`InitBuffer(que, 2, size)` 开双缓冲，让 MTE2/MTE3 与 Vector 重叠；
+- 纯 copy 图走 DMA 直通；纯常量图走 `Duplicate` 填充（Fills 范式）；
+- 含归约、循环、region、未支持 opcode 或非 float dtype 的图**保留标量回退**，不使任何算子退化。
+
+所有 AscendC 原语签名均按机器上 CANN 9.0.0 头文件核对；优化范式参考
+`REFERENCE.md` 参考资源 6–7（Ascend 官方文档、算子挑战赛 S1/S3/S6/S8 公开仓库、
+CANN 优化案例集），未复制其源码。
+
+### 19.2 实测（910B2，NPUGraph 计时，numel=1M，fp32）
+| 算子 | 改造前 | 改造后 | PyTorch | 加速比(vs PT) |
+|---|---:|---:|---:|---:|
+| acos | 1.975ms | 0.0304ms | 0.0299ms | **0.98x** |
+| abs | 0.722ms | 0.0103ms | 0.0038ms | 0.37x |
+| atan | 0.0410ms | 0.0296ms | 0.0328ms | **1.11x** |
+| addcdiv | 0.0116ms | 0.0108ms | 0.0181ms | **1.68x** |
+| clamp | 0.0099ms | 0.0095ms | 0.0254ms | **2.68x** |
+| tanh | 0.0114ms | 0.0103ms | 0.0106ms | **1.03x** |
+| sin | 0.0253ms | 0.0185ms | 0.0164ms | 0.89x |
+| cos | 0.0303ms | 0.0218ms | 0.0171ms | 0.79x |
+| add / mul / relu / exp / log / sqrt | 0.76ms / — | 0.009–0.011ms | 0.0037–0.0045ms | 0.37–0.47x |
+
+计算型算子从 0.7–2.0ms 降到 9–30us（**46–65x**），其中 clamp / addcdiv / atan / tanh
+已反超 PyTorch，acos 基本持平。纯访存受限算子（add/mul/relu/exp/log/sqrt）NT 约 9–11us、
+PT 约 3.7–4.5us，1M fp32 三操作数约 12MB 流量，PT 已接近 910B HBM 上限。
+
+### 19.3 覆盖率（本地静态统计，1124 算子中 803 个有 kernel）
+| 轮次 | 向量化算子数 |
+|---|---:|
+| 改造前 | 2（仅 add/mul） |
+| 通用扁平 + Compare/Select | 526 |
+| + 纯 copy 直通 | 590 |
+| + 常量填充 | **598 / 803** |
+
+### 19.4 未覆盖与后续（如实记录）
+- **linear 家族 92 个（addmm/mm/bmm…）**：当前是标量三重循环 + 逐元素 GM 读，
+  是剩余最大成本；需要 Cube/`Matmul` 高阶 API（AIC 核、`TCubeTiling`、L0A/L0B/L0C），
+  改动大且本次无 NPU 可验证，未实施。
+- `erf`(15)、`fmod`(9)、`bitwise_not`/移位(15)、`exp2`/`log2`(5)、`isnan`/`round`(3)：
+  无 1:1 向量原语或需图重写，保留标量。
+- 归约(11)、归一化(1) 走标量/分块路径。
+- **全量 1124 算子聚合结果未取得**：机器在完成子集验证后销毁，无法给出 NT 总量 vs PT 总量的
+  最终比值；本节结论仅限已测子集，不外推到全量。
