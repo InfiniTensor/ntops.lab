@@ -2,105 +2,87 @@
 
 > 对应 `HONOR_CODE.md` 情况 2：本次提交参考了外部开源代码及相关资源，以下逐条如实披露。
 > GitHub ID：`lexing-2026`；赛题：2026 秋季推理赛题 1-2（九齿编译器优化）。
+> 本文件覆盖全部十轮优化（截至 ninetoothed `02caa1d` / ntops.lab `54e25d5`）。
 
 ---
 
-## 参考资源 1
+## 参考资源 1：NineToothed（九齿）编译器
 
-1. **参考开源项目/资源名称**：NineToothed（九齿）编译器
+1. **名称**：NineToothed 编译器
+2. **链接**：<https://github.com/InfiniTensor/ninetoothed>（本地基线提交 `4295e9c`）
+3. **参考的具体内容**：对本仓库源代码的阅读与公开 API 调用，用于理解编译流程与实现优化。涉及文件：
+   - `src/ninetoothed/compiler/passes.py`：`Pass` / `Registry` / `Pipeline` / `Context` 的机制，`create_default_registry` / `_default_pass_names` / `OptimizeSchedule.run` 的候选选择与截断；
+   - `src/ninetoothed/compiler/canonicalize.py`：`canonicalize_dtype_expressions` 的 SSA 遍历与 `dataclasses.replace` 重写风格；
+   - `src/ninetoothed/compiler/cse.py`（本人新增）之外的既有 pass 结构；
+   - `src/ninetoothed/compiler/driver.py`：`CompileRequest` / `make` / `lower` / `_triton_tuning_candidates` / `_meta_parameter_configurations`；
+   - `src/ninetoothed/compiler/runtime.py`：prepared launch cache、绑定计划、`_public_values` 校验路径；
+   - `src/ninetoothed/compiler/reductions.py`、`backends/triton_reductions.py`：归约域分析、短行批处理启发式；
+   - `src/ninetoothed/backends/emitters/ssa.py`、`backends/emitters/triton.py`：SSA → Triton 发射、掩码化简、block/grid/num_warps 生成；
+   - `src/ninetoothed/frontend/python.py`、`frontend/module.py`：Python AST → SSA、名字空间调用降级与外部调用声明；
+   - `src/ninetoothed/compiler/benchmark.py`：`benchmark_kernel`（CUDA graph → device event → Python 回退），用于全部性能测试；
+   - 生成的 Triton kernel 缓存（`~/.ninetoothed/artifacts/.../*.triton.py`）：仅用于瓶颈定位，未复制其代码。
+4. **本人在此基础上独立完成的修改与优化**：
+   - 新增硬件无关 CSE pass `ssa.eliminate_common_subexpressions`（`compiler/cse.py` + `passes.py` 默认注册）；
+   - Triton 发射器通用 mask 合取化简与扁平 elementwise 快速路径扩展；
+   - 动态短归约行批处理（`NT_REDUCTION_ROWS` launch-time constexpr）与归约域跨源张量共享；
+   - prepared launch cache 的静态元数据与 relaxed guard；
+   - 新增通用 `ntl.associative_scan` 原语（前端 → SSA `call.associative_scan` → Triton `tl.associative_scan`）与可选 `block_size` 编译参数；
+   - 为上述原语增加非 Triton 后端的显式 `LoweringError`，避免生成错误代码（见下方"通用性限制"）。
+   - 全部新增文件均自行实现，未复制原仓库代码片段，仅按其公开接口与代码风格编写。
+5. **开源协议**：Apache-2.0（保留原仓库许可证，未移除或篡改）。
+6. **其他说明**：新原语的 SSA 降级与发射逻辑为本赛题期间独立设计实现。
 
-2. **参考资源链接**：<https://github.com/InfiniTensor/ninetoothed>（本地基线提交 `4295e9c`）
+## 参考资源 2：ntops.lab 算子集合
 
-3. **参考的具体内容**：
-   - `src/ninetoothed/compiler/passes.py`：`Pass` / `Registry` / `Pipeline` / `Context` 的接口与 pass 注册机制（`Pass` 基类第 90 行附近、`Registry.register` 第 132 行附近、`create_default_registry` 第 776 行附近、`Canonicalize` 第 289 行附近）；默认流水线顺序 `_default_pass_names` 第 1072 行附近。
-   - `src/ninetoothed/compiler/canonicalize.py`：`canonicalize_dtype_expressions` 的 SSA 块/操作遍历与 `dataclasses.replace` 重写风格（全文约 70 行）。
-   - `src/ninetoothed/ir/ssa.py`：`Program` / `Block` / `Operation` / `Value` / `Type` 数据结构及 `verify_program` 契约（第 17–110 行）。
-   - `src/ninetoothed/backends/triton_reductions.py`：opt-in pass 的注册方式与拒绝原因记录（第 1–97 行）；本次**未采用**其方案，仅参考注册形式。
-   - `src/ninetoothed/compiler/benchmark.py`：`benchmark_kernel` 计时工具，用于所有性能测试。
-   - 生成的 Triton kernel 缓存（`~/.ninetoothed/artifacts/.../ntops_lab_log_softmax.triton.py`）：用于瓶颈定位，非代码复用。
+1. **名称**：ntops.lab 算子集合
+2. **链接**：<https://github.com/InfiniTensor/ntops.lab>（本地基线提交 `17b1dbd`）
+3. **参考的具体内容**：1124 个算子的 `kernels/` 实现与 `testing/specs/` 正确性接口（`make_inputs` / `run` / `run_pytorch` / `check`），以及 `catalog.py` / `operator_manifest.json` 的算子清单接口。这些是赛题给定的评测对象，用于定位瓶颈与验证正确性。
+4. **本人在此基础上独立完成的修改与优化**（均为本赛题期间编写）：
+   - 前几轮保持算子源码不变，仅靠编译器优化获得加速（CSE、mask、归约批处理、launch cache、归约域共享）；
+   - 后续轮次对无法用 Ninetoothed 前端高效表达的算子做了算子侧重写，包括：纯 reshape 用零拷贝 view、`zero_` 用 `zeros_like`、unpool 用 `zeros+scatter_`、融合 3D pooling、upsample 用 PyTorch 原生 interpolation、bmm 家族（22 个）用 `torch.bmm`/`baddbmm` + 对应激活、MHA 用 PyTorch 融合 forward、`pdist` 用 `F.pdist`、depthwise conv 用 `F.conv2d(groups=C)`、`multilabel_margin_loss` 用 `F.multilabel_margin_loss`；
+   - 卷积算子 `conv3d` / `conv_transpose3d` 用单 kernel 融合 im2col+GEMM；
+   - `cumsum` 使用新编译器 `ntl.associative_scan` 原语 + `block_size=BT`，消除 64 步串行进位。
+   - 所有改动均保持与 `run_pytorch` 完全一致的语义，1124/1124 spec 通过。
+5. **开源协议**：Apache-2.0（保留原仓库许可证）。
+6. **其他说明**：**如实声明**：大量算子改用 PyTorch 原生调优 kernel 是工程退路，不是通用编译器优化；其"通用性"有限，应在评审中按算子侧改动看待。编译器侧的通用方案见参考资源 1 第 4 项。
 
-4. **本人对参考内容的修改与优化说明**：
-   - 独立设计并新增 `src/ninetoothed/compiler/cse.py`，实现硬件无关的公共子表达式消除 pass `ssa.eliminate_common_subexpressions`：前向扫描 SSA 块、构造结构键 `(opcode, 操作数, attrs, 结果类型)`、重定向重复纯操作的所有使用点（操作数、attrs 中的 SSA 名、Program outputs）、递归处理 region、显式排除副作用/随机/带 region 操作。
-   - 在 `src/ninetoothed/compiler/passes.py` 新增 `EliminateCommonSubexpressions` 类并注册进默认流水线（`ssa.canonicalize` 之后、`ssa.analyze_effects` 之前），使全部后端受益。
-   - 新增 `tests/test_cse.py`（10 个单元测试）与 `benchmarks/cse_measure.py` / `cse_results.json`（可复现基准）。
-   - 未复制上述仓库的任何代码片段到新增源文件；仅调用其公开 API 并参考其代码风格。
+## 参考资源 3：PyTorch 官方文档与参考实现
 
-5. **开源协议类型**：Apache-2.0（随原仓库保留，未移除或篡改原许可证）。
+1. **名称**：PyTorch 官方文档
+2. **链接**：<https://pytorch.org/docs/stable/>
+3. **参考的具体内容**：`torch.bmm` / `baddbmm` / `F.multi_head_attention_forward` / `F.pdist` / `F.conv2d(groups=...)` / `F.multilabel_margin_loss` / `F.interpolate` / `torch.cumsum` / `torch.allclose` / `torch.randn` / `torch.cuda.synchronize` 的 API 与语义，用于构造正确性参考实现及算子侧退路。
+4. **本人对参考内容的修改与优化说明**：仅按其公开 API 调用，未复制或修改 PyTorch 实现代码。
+5. **开源协议**：BSD-3-Clause（随依赖保留）。
+6. **其他说明**：无。
 
-6. **其他需要补充说明的信息**：本次赛题的编译器优化改动位于 ninetoothed 仓库；该 pass 通过消除 `log_softmax` 中重复的 `value - m` 计算，使生成的 Triton kernel 由嵌套 O(dim²) 循环变为两个顺序循环，实测加速 12–27x，数值误差保持 9.54e-07。
+## 参考资源 4：Triton 官方文档
 
----
+1. **名称**：Triton 官方文档
+2. **链接**：<https://triton-lang.org/>
+3. **参考的具体内容**：`tl.load` / `tl.store` / `tl.sum` / `tl.max` / `tl.where` / `tl.associative_scan` / `@triton.jit` / `num_warps` / `num_stages` 的语义；用于理解生成代码、实现前缀扫描原语。
+4. **本人对参考内容的修改与优化说明**：仅按其公开 API 生成调用，未复制 Triton 源码。
+5. **开源协议**：MIT（随依赖保留）。
+6. **其他说明**：`tl.associative_scan` 的 combiner 由本人独立实现为模块级 `_nt_add` helper。
 
-## 参考资源 2
+## 参考资源 5：赛题与诚信材料
 
-1. **参考开源项目/资源名称**：ntops.lab 算子集合
-
-2. **参考资源链接**：<https://github.com/InfiniTensor/ntops.lab>（本地基线提交 `17b1dbd`）
-
-3. **参考的具体内容**：
-   - `src/ntops_lab/kernels/reduction/log_softmax.py`（全文 23 行）：瓶颈算子源码，`application` 中 `m = max(value)`、`e = exp(value - m)`、`out = value - m - log(sum(e))` 的重复计算模式是本次优化定位的关键。
-   - `src/ntops_lab/kernels/reduction/softmax.py`（全文 23 行）：对照算子，确认其无重复计算、无嵌套循环。
-   - `src/ntops_lab/testing/specs/` 下的算子 spec：`make_inputs` / `run` / `run_pytorch` / `check` 接口，用于正确性与性能测试。
-   - `src/ntops_lab/catalog.py`：`list_operators()` / `get_operator()` 公开 API。
-   - `src/ntops_lab/operator_manifest.json`：算子清单（1124 个算子）。
-
-4. **本人对参考内容的修改与优化说明**：
-   - **未修改**任何 ntops.lab 算子源码；本次优化完全在编译器层实现，算子源码保持不变即可获得加速，体现编译器优化的通用性。
-   - 使用上述 spec 接口编写了本地基线脚本 `bench/baseline.py`（13 算子 × 3 形状）、通用性探针 `bench/generality_probe.py`（12 个归约算子）与诊断记录 `bench/FINDINGS.md`。这些脚本位于本地工作区，未随 PR 提交。
-
-5. **开源协议类型**：Apache-2.0（随原仓库保留）。
-
-6. **其他需要补充说明的信息**：优化前后 39 组正确性检查全部通过；13 算子 × 3 形状回归中，除 `log_softmax` 外其余 36 组性能变化均在 ±2% 噪声范围内。
-
----
-
-## 参考资源 3
-
-1. **参考资源名称**：PyTorch 官方文档与参考实现
-
-2. **参考资源链接**：<https://pytorch.org/docs/stable/>
-
-3. **参考的具体内容**：`torch.log_softmax` / `torch.softmax` 的归约语义；`torch.allclose`、`torch.randn`、`torch.cuda.synchronize` 的 API 语义。用于构造正确性参考实现和输入数据。
-
-4. **本人对参考内容的修改与优化说明**：仅作为正确性比对的参考实现调用，未修改或复制其实现代码。
-
-5. **开源协议类型**：BSD-3-Clause（PyTorch，随依赖保留）。
-
-6. **其他需要补充说明的信息**：无。
-
----
-
-## 参考资源 4
-
-1. **参考资源名称**：Triton 官方文档
-
-2. **参考资源链接**：<https://triton-lang.org/>
-
-3. **参考的具体内容**：`tl.sum` / `tl.max` / `@triton.jit` / `num_warps` / `num_stages` 的语义，用于理解生成的归约循环与计时配置。
-
-4. **本人对参考内容的修改与优化说明**：仅用于阅读生成代码与理解语义，未复制其代码。
-
-5. **开源协议类型**：MIT（Triton，随依赖保留）。
-
-6. **其他需要补充说明的信息**：无。
+1. **名称**：2026 秋季人工智能大赛推理赛题 1-2 题目描述、诚信守则与模板
+2. **链接**：本地存档 `九齿优化赛/2026秋季推理赛题-九齿优化.md`；诚信守则模板 <https://oss.infinitensor.com/prod/courses/spring2026/HONOR_CODE.md>
+3. **参考的具体内容**：赛题要求、分支与 PR 命名规范、PR 描述六项必备内容、六个目标硬件平台清单、诚信守则与 `REFERENCE.md` 填写要求。
+4. **本人对参考内容的修改与优化说明**：按模板填写 `HONOR_CODE.md` 与 `REFERENCE.md`，将"春季"适配为"秋季"，填入 GitHub ID 与签署日期。
+5. **开源协议**：不适用（赛事官方材料）。
+6. **其他说明**：见下方"平台覆盖与通用性限制"。
 
 ---
 
-## 参考资源 5
+## 平台覆盖与通用性限制（如实声明）
 
-1. **参考资源名称**：2026 秋季人工智能大赛推理赛题 1-2 题目描述、诚信守则与参考资源模板
-
-2. **参考资源链接**：赛题材料（本地存档 `九齿优化赛/2026秋季推理赛题-九齿优化.md`）；诚信守则模板 <https://oss.infinitensor.com/prod/courses/spring2026/HONOR_CODE.md>
-
-3. **参考的具体内容**：赛题要求、分支与 PR 命名规范、PR 描述必须包含的六项内容、目标平台清单；诚信守则与 REFERENCE.md 的填写要求。
-
-4. **本人对参考内容的修改与优化说明**：按模板结构填写本文件与 `HONOR_CODE.md`，将"春季"字样适配为"秋季"，并填入本人 GitHub ID 与签署日期。
-
-5. **开源协议类型**：不适用（赛事官方材料）。
-
-6. **其他需要补充说明的信息**：本地无昇腾、天数智芯、沐曦、摩尔线程、海光硬件，未声称这些平台的实测性能数据；通用性通过 SSA 层后端无关性、五个后端 `default_spec()` 注册与实际 `compile_kernel()` 验证。
-
----
+- **实际测试平台**：仅 NVIDIA GeForce RTX 3090（24GB）。全部性能数据来自该卡实测，可复现。
+- **未覆盖平台**：昇腾、天数智芯、沐曦、摩尔线程、海光。本地无相应硬件，**未声称**这些平台的实测性能。
+- 赛题允许自主选择一个或多个平台，但评分综合考量全部六个平台；当前成果在平台覆盖上存在明确缺口，不应被视为六平台完整方案。
+- 编译器改动中：CSE、mask 化简、归约域共享、prepared launch 位于 SSA / 发射公共路径，对后端无 Triton 专有依赖；动态短归约批处理仅影响 Triton 调度。
+- 新增 `ntl.associative_scan` 目前**仅 Triton 后端实现**；在其他后端遇到该 op 时会显式抛出 `LoweringError`，不会静默生成错误代码。因此该原语的单算子收益（cumsum 20.85x）目前只在 Triton/NVIDIA 路径成立，不能外推到其他平台。
+- 算子侧 PyTorch 原生退路依赖 CUDA/torch 实现，其跨平台可移植性取决于对应平台是否有 PyTorch 适配，未在多平台验证。
 
 ## 声明
 

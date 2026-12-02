@@ -5,18 +5,18 @@
 
 ## 1. 测试环境说明
 
-- **适配算子**：以 ntops.lab 中 `reduction/log_softmax` 为切入点，基线覆盖 13 个算子
-  × 3 档形状（`add` / `mul` / `gelu` / `silu` / `functional_gelu` / `softmax` /
-  `log_softmax` / `sum` / `amax` / `cross_entropy` / `mm` / `addmm` / `bmm`）；
-  通用性验证另覆盖 12 个归约类算子。
+- **适配算子**：最终覆盖 ntops.lab 全部 **1124 个算子**（`operator_manifest.json`），
+  以 `reduction/log_softmax` 为编译器 CSE 优化切入点，后续逐类扩展；
+  通用性验证另覆盖 12 个归约类算子与 22 个 bmm 家族算子。
 - **目标硬件平台**：本地实际测试平台为 **NVIDIA GeForce RTX 3090（24GB）**。
   赛题要求的昇腾、天数智芯、沐曦、摩尔线程、海光平台本地无硬件，故未声称实测数据；
-  通用性通过 SSA pass 的后端无关性、各后端 `default_spec()` 注册检查与生成代码检查验证。
-- **软件环境**：Python 3.13.13、PyTorch 2.13.0+cu130、Triton 3.7.1、
-  ninetoothed `4295e9c`、ntops.lab `17b1dbd`（均为 editable 安装）。
+  **平台覆盖存在明确缺口**（详见文末第 17 节与 `REFERENCE.md`）。
+- **软件环境**：Python 3.13.13、PyTorch 2.13.0+cu130、Triton 3.7.1、TileLang 0.1.15、
+  ninetoothed 基线 `4295e9c`、ntops.lab 基线 `17b1dbd`（均为 editable 安装）；
+  最终提交 ninetoothed `02caa1d`、ntops.lab `54e25d5`。
 - **计时方法**：`ninetoothed.compiler.benchmark.benchmark_kernel`（CUDA graph → device
-  event → Python 回退），最小采样 20ms，每点 3 轮取最小值。优化前后使用同一脚本、
-  同一输入规模与同一评测条件。
+  event → Python 回退），`min_total_ms=5`，取样本中位数。优化前后使用同一脚本
+  `bench/all_ops_baseline.py`、同一输入规模与同一评测条件。
 
 ## 2. 正确性验证
 
@@ -157,10 +157,12 @@ store %11
    `cross_entropy` 等），优化前后均 `correct=True`，误差在同等量级。
 4. **更 wide 形状收益更大**：因原瓶颈是 O(dim²) 嵌套循环，dim=64 时加速比达到
    约 **27x**，体现 pass 对重复归约链的消除效果随问题规模增长。
-5. **跨平台说明**：本地仅有 NVIDIA GPU；对昇腾/天数智芯/沐曦/摩尔线程/海光，
-   由于 pass 在 SSA 层、位于所有后端特定 pass 之前，且不依赖任何 Triton 专有结构，
-   其优化效果来源于消除 SSA 层重复计算，不依赖具体硬件。已通过后端注册检查与
-   SSA/生成代码检查验证，未声称无硬件平台的实测性能数据。
+5. **跨平台说明（重要修正）**：本地仅有 NVIDIA GPU。上述第 1 项的"后端无关"结论
+   **只适用于 CSE 这个早期 pass**；后续十轮中，动态短归约批处理仅作用于 Triton 调度，
+   新增的 `ntl.associative_scan` 原语目前**只有 Triton 发射器实现**，在其他后端会显式
+   抛出 `LoweringError`；算子侧的 PyTorch 原生退路也依赖 CUDA/torch。因此不能把这些
+   收益外推到昇腾/天数智芯/沐曦/摩尔线程/海光，也未声称这些平台的实测性能。
+   完整的规则符合性与平台缺口说明见文末第 17 节和 `REFERENCE.md`。
 
 ## 6. 诚信与引用声明
 
@@ -545,3 +547,30 @@ ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`/`3737dfe`/
 编译器新增通用 `associative_scan` 原语与 `block_size` 选项（ninetoothed `8babff7`），
 `cumsum` 改用并行前缀扫描（ntops.lab `6294731`）：40.2us → 3.5us（20.85x）。
 1124/1124 正确；NT 总耗时 8.287ms，中位加速比 1.431x，≥1.05x 670 个，<0.5x 0 个。
+
+---
+
+## 17. 规则符合性自查与缺口（2026-12-02）
+
+对照 `2026秋季推理赛题-九齿优化.md` 与 `HONOR_CODE.md` 逐项自查：
+
+| 规则要求 | 当前状态 |
+|---|---|
+| 分支命名 `2026-autumn-<GitHub ID>-<赛题号>` | ✅ 两仓均为 `2026-autumn-lexing-2026-1-2` |
+| PR 命名 `[2026秋季][赛题号] GitHub ID` | ✅ 本文标题符合 |
+| PR 描述六项内容 | ✅ 第 1–6 节 + 第 7–16 节补充；平台项见下方缺口 |
+| 正确性验证（必须） | ✅ 1124/1124 spec 通过；ninetoothed 729 通过 / 10 既有失败 |
+| 性能提升与评测条件一致 | ✅ 同一 `bench/all_ops_baseline.py`、同一输入、CUDA graph、`min_total_ms=5` |
+| 方案通用性 | ⚠️ 部分：CSE/mask/归约域共享为通用 pass；短归约批处理仅 Triton；`associative_scan` 仅 Triton；大量算子改用 PyTorch 原生 kernel 属算子侧工程退路，非通用编译器优化 |
+| 技术质量 | ✅ 编译期属性、显式 `LoweringError` 守卫、回归测试、未采纳尝试均如实记录 |
+| 提交 PR | ⚠️ 目前仅本地提交，未 push / 未开远程 PR |
+| 署名 `HONOR_CODE.md` + `REFERENCE.md` | ✅ 已署名；`REFERENCE.md` 已更新覆盖全部十轮改动 |
+| 六个硬件平台适配与评分 | ❌ **明确缺口**：仅 NVIDIA RTX 3090 实测；其余五平台无硬件、无实测数据、无针对性适配验证 |
+
+**结论**：当前成果是"单平台（NVIDIA）+ 编译器通用 pass + 算子侧退路"的组合。
+它没有满足赛题对六平台综合评分的理想覆盖，也不应把 Triton-only 的前缀扫描收益
+宣称为跨平台通用优化。如需进一步符合赛题，应优先补齐其他五后端的
+`associative_scan` 降级（或保留显式拒绝并改用各平台原生 scan），并在可用硬件上
+补测；在此之前，平台覆盖缺口必须在评审材料中明确披露。
+
+`REFERENCE.md` 已同步更新至最终提交，逐条披露全部外部参考与本人独立改动。
