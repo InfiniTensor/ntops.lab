@@ -574,3 +574,40 @@ ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`/`3737dfe`/
 补测；在此之前，平台覆盖缺口必须在评审材料中明确披露。
 
 `REFERENCE.md` 已同步更新至最终提交，逐条披露全部外部参考与本人独立改动。
+
+---
+
+## 18. 新增平台：Ascend 910B（实测，2026-12-02）
+
+赛题方提供了一台 aarch64 / openEuler 节点：**Ascend 910B2（64GB HBM）+ CANN 9.0.0
++ torch_npu 2.10.0**。这是继 NVIDIA RTX 3090 之后第二个有实测数据的平台。
+
+### 18.1 适配与验证
+- 本地上传 ninetoothed / ntops.lab 到机器独立目录，安装 Triton 3.9.0 仅用于满足
+  `ninetoothed` 顶层导入（AscendC 编译不使用 Triton）。
+- 评测脚本适配 NPU：`bench/all_ops_ascend.py`（`import torch_npu`、spec 默认 device
+  改为 `npu`、`torch.npu.synchronize()`、anchor 用 `npu:0`），评测条件与 NVIDIA 侧一致。
+- 冒烟测试 `add` / `mul` / `zeros` 在 AscendC 后端下**正确性全部通过**（误差 0）；
+  TileLang 后端强制要求 CUDA 设备，当前不可用。
+
+### 18.2 发现的编译器瓶颈与优化
+生成的 AscendC kernel 原先每个元素用 `DataCopyPad` + 事件同步做标量搬运，
+1M 元素 elementwise 耗时 **398ms**（PyTorch 0.028ms）。在编译器发射器
+`backends/emitters/ascendc.py` 中把 `nt_dma_load/store` 改为直接 `__gm__` 指针读写后，
+耗时降到 **20.8ms（19x）**，正确性不变（ninetoothed `526ea02`，AscendC 源码契约测试同步更新）。
+
+### 18.3 未采纳的尝试（如实记录）
+尝试把任务分发到多个 AI core（启动 `<<<32>>>` 并按 `GetBlockIdx()` 跨步遍历），
+耗时进一步降到 3.7ms，但 `GetBlockIdx()` 的实际取值与预期不符，部分元素未被写入，
+正确性失败；已回退该改动。下一步应改用与启动 grid 严格一致的分块映射，
+并进一步用 bulk `DataCopy` + 向量运算替代逐元素标量访问，才能真正接近 PyTorch。
+
+### 18.4 平台覆盖更新
+| 平台 | 实测 | 说明 |
+|---|---|---|
+| NVIDIA RTX 3090 | ✅ | 1124 算子全量，见第 7–17 节 |
+| Ascend 910B2 | ✅（冒烟 3 算子） | 正确性通过；性能仍显著落后 PyTorch，优化刚起步 |
+| 天数智芯 / 沐曦 / 摩尔线程 / 海光 | ❌ | 无硬件、无实测 |
+
+**结论**：平台缺口从 5 个减到 4 个；Ascend 侧当前是"正确性可用、性能待优化"状态，
+不能把 NVIDIA 侧的加速比外推到 Ascend。
