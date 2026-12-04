@@ -11,7 +11,7 @@ def arrangement(x, out, dim):
 
 
 def application(x, out, dim):
-    out = ntl.min(x, axis=1) != 0.0
+    out = ntl.min((x != 0.0).to(ntl.float32), axis=1) != 0.0
 
 
 @functools.cache

@@ -3,11 +3,17 @@ import ninetoothed
 import ninetoothed.language as ntl
 from ninetoothed import Tensor, block_size
 
-BM = block_size(upper_bound=64)
-BN = block_size(upper_bound=64)
-BK = block_size(upper_bound=64)
+BM = block_size(lower_bound=16, upper_bound=64)
+BN = block_size(lower_bound=16, upper_bound=64)
+BK = block_size(lower_bound=16, upper_bound=64)
 
 def arrangement(a, b, bias, out):
+    # ``b`` arrives as the native ``linear`` weight of shape ``(n, k)``.  The
+    # GEMM contracts over ``k`` and needs ``(k, n)``.  Expressing the transpose
+    # symbolically folds it into the generated addressing, so no runtime
+    # ``.t().contiguous()`` copy kernel is launched.
+    b = b.permute((1, 0))
+
     out_arr = out.tile((BM, BN))
     a_arr = a.tile((BM, BK)).tile((1, -1)).expand((-1, out_arr.shape[1]))
     a_arr.dtype = a_arr.dtype.squeeze(0)
@@ -30,7 +36,6 @@ def run(*inputs):
     bias = rest[0] if rest else None
     if bias is None:
         bias = torch.zeros((weight.shape[0],), device=x.device, dtype=x.dtype)
-    weight_t = weight.t().contiguous()
     out = torch.empty((x.shape[0], weight.shape[0]), device=x.device, dtype=x.dtype)
-    kernel(x, weight_t, bias, out)
+    kernel(x, weight, bias, out)
     return out

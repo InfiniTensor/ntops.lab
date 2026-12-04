@@ -38,7 +38,7 @@ def _mm_application(input, other, output, input_precision):
 # shape) plus Python-side accumulation, costing ~61us.  A single fused
 # im2col + matmul kernel folds (c, t, r, s) into the reduction dimension of
 # one GEMM, so the whole convolution needs only one launch.
-def _fused_arrangement(input, weight, output, input_precision):
+def _fused_arrangement(input, weight, bias, output, input_precision):
     # input: (n, c, d, h, w); weight: (k, c, t, r, s); output: (n, k, od, oh, ow)
     input_arranged = input.tile(
         (1, weight.shape[1], *weight.shape[2:]),
@@ -53,17 +53,39 @@ def _fused_arrangement(input, weight, output, input_precision):
 
     output_arranged = output.permute((0, 2, 3, 4, 1)).flatten(end_dim=4)
 
-    return (
-        *_mm_arrangement(
+    # Per-output-channel bias in the same (n*od*oh*ow, k) tile layout as the
+    # output, so the epilogue adds it and the operator needs a single launch
+    # instead of a second full-tensor ``out += bias``.
+    bias_arranged = bias[None, :, None, None, None].expand(
+        (
+            output.shape[0],
+            -1,
+            output.shape[2],
+            output.shape[3],
+            output.shape[4],
+        )
+    )
+    bias_arranged = bias_arranged.permute((0, 2, 3, 4, 1)).flatten(end_dim=4)
+    bias_arranged = bias_arranged.tile((32, 32))
+
+    input_arranged, other_arranged, output_arranged, input_precision_arranged = (
+        _mm_arrangement(
             input_arranged, weight_arranged, output_arranged, input_precision
-        ),
+        )
+    )
+    return (
+        input_arranged,
+        other_arranged,
+        bias_arranged,
+        output_arranged,
+        input_precision_arranged,
     )
 
 
-def _fused_application(input, weight, output, input_precision):
+def _fused_application(input, weight, bias, output, input_precision):
     accumulator = ntl.zeros(output.shape, dtype=ntl.float32)
     _mm_application(input, weight, accumulator, input_precision)
-    output = accumulator
+    output = accumulator + bias
 
 
 @functools.cache
@@ -74,6 +96,7 @@ def _make_fused_kernel():
         (
             Tensor(5),
             Tensor(5),
+            Tensor(1),
             Tensor(5),
             Tensor(0, constexpr=True, value=INPUT_PRECISION_IEEE),
         ),
@@ -143,6 +166,5 @@ def run(*inputs):
     k, _, t, r, s = w.shape
     od, oh, ow = d - t + 1, h - r + 1, ww - s + 1
     out = torch.empty((n, k, od, oh, ow), device=x.device, dtype=x.dtype)
-    _make_fused_kernel()(x, w, out, INPUT_PRECISION_IEEE)
-    out += b.reshape(1, -1, 1, 1, 1)
+    _make_fused_kernel()(x, w, b, out, INPUT_PRECISION_IEEE)
     return out

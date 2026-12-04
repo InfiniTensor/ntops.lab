@@ -28,7 +28,7 @@ def _atan2_approx(y, x):
     return ntl.where((xx == 0.0) & (yy == 0.0), 0.0, res)
 
 def application(x, out):
-    out = _atan2_approx(ntl.sqrt(ntl.maximum(1.0 - x * x, 0.0)), x)
+    out = ntl.libdevice.acos(x)
 
 kernel = ninetoothed.make(arrangement, application, (Tensor(1), Tensor(1)), kernel_name="ntops_lab_acos")
 

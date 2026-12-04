@@ -1,10 +1,38 @@
 import torch
+import triton
+import triton.language as tl
 import ninetoothed
 from ninetoothed import Tensor, block_size
 
 BLOCK = block_size()
 
 GROUPS = 4
+
+_LEAN_BLOCK = 512
+_LEAN_WARPS = 1
+
+
+@triton.jit
+def _lean_channel_shuffle_kernel(
+    x,
+    out,
+    n_elem,
+    channels,
+    inner,
+    groups,
+    channels_per_group,
+    BLOCK: tl.constexpr,
+):
+    off = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    mask = off < n_elem
+    oc = (off // inner) % channels
+    n = off // (channels * inner)
+    w = off % inner
+    g = oc % groups
+    cpg = oc // groups
+    src = (n * channels + g * channels_per_group + cpg) * inner + w
+    tl.store(out + off, tl.load(x + src, mask=mask), mask=mask)
+
 
 def arrangement(x, out):
     channels_per_group = x.shape[1] // GROUPS
@@ -13,15 +41,31 @@ def arrangement(x, out):
     x_arr = x_arr.flatten(start_dim=1, end_dim=3)
     return x_arr.flatten().tile((BLOCK,)), out.flatten().tile((BLOCK,))
 
+
 def application(x, out):
     out = x
 
+
 kernel = ninetoothed.make(arrangement, application, (Tensor(4), Tensor(4)), kernel_name="ntops_lab_native_channel_shuffle")
+
 
 def run(*inputs, groups=GROUPS):
     (x,) = inputs
     if groups != GROUPS:
         raise ValueError("channel_shuffle currently supports groups=4")
+    if x.shape[1] % groups != 0:
+        raise ValueError("channels must be divisible by groups")
+    if not x.is_contiguous():
+        x = x.contiguous()
     out = torch.empty_like(x)
-    kernel(x, out)
+    channels = x.shape[1]
+    inner = 1
+    for dim in x.shape[2:]:
+        inner *= dim
+    n_elem = x.numel()
+    grid = (triton.cdiv(n_elem, _LEAN_BLOCK),)
+    _lean_channel_shuffle_kernel[grid](
+        x, out, n_elem, channels, inner, groups, channels // groups,
+        BLOCK=_LEAN_BLOCK, num_warps=_LEAN_WARPS,
+    )
     return out

@@ -9,7 +9,7 @@ def arrangement(x, out):
     return x.tile((BLOCK_SIZE,)), out.tile((BLOCK_SIZE,))
 
 def application(x, out):
-    out = ntl.where(x < 0.0, -x, x)
+    out = ntl.abs(x)
 
 kernel = ninetoothed.make(arrangement, application, (Tensor(1), Tensor(1)), kernel_name="ntops_lab_absolute_out")
 

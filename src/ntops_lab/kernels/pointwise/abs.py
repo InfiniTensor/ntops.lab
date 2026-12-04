@@ -4,7 +4,7 @@ from ._elementwise_helpers import make_unary_kernel, run_unary
 
 
 def application(x, out):
-    out = ntl.where(x < 0.0, -x, x)
+    out = ntl.abs(x)
 
 
 kernel = make_unary_kernel(application, "abs")

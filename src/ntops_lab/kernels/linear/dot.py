@@ -10,7 +10,7 @@ def arrangement(x, y, out):
 def application(x, y, out):
     out = ntl.sum(x * y, axis=1)
 
-kernel = ninetoothed.make(arrangement, application, (Tensor(1), Tensor(1), Tensor(1)), kernel_name="ntops_lab_dot")
+kernel = ninetoothed.make(arrangement, application, (Tensor(1), Tensor(1), Tensor(1)), kernel_name="ntops_lab_dot", max_num_configs=1)
 
 def run(*inputs):
     x, y = inputs

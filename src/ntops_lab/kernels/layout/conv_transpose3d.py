@@ -27,8 +27,7 @@ def run(*inputs):
     n, _, d, h, width = xp.shape
     od, oh, ow = d - kd + 1, h - kh + 1, width - kw + 1
     out = torch.empty((n, cout, od, oh, ow), device=x.device, dtype=x.dtype)
-    _get_fused_kernel()(xp, wf, out, 2)
-    out += b.reshape(1, -1, 1, 1, 1)
+    _get_fused_kernel()(xp, wf, b, out, 2)
     return out
 
 

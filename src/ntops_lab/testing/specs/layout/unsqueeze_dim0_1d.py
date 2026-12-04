@@ -10,7 +10,7 @@ def make_inputs(device="cuda", dtype=torch.float32):
 
 def run_pytorch(*inputs):
     x, = inputs
-    return x.unsqueeze(0)
+    return x.unsqueeze(0).contiguous()
 
 def check(atol=0.0, rtol=0.0):
     inputs = make_inputs()

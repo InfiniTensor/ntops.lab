@@ -34,14 +34,22 @@ def _mm_application(input, other, output, input_precision):
     output = accumulator
 
 def _conv2d_arrangement(input, weight, bias, output, input_precision, pad_h, pad_w):
+    # ``weight`` arrives in the native ``conv_transpose2d`` layout
+    # ``(in_channels, out_channels, kH, kW)``.  The transposed convolution
+    # consumes the kernel flipped in both spatial axes and with the channel
+    # axes swapped.  Expressing the permute and the two flips as symbolic
+    # index transforms (negative step slice) folds them into the generated
+    # addressing, so no runtime ``flip``/``permute`` kernels are launched.
+    weight_f = weight.permute((1, 0, 2, 3))[..., ::-1, ::-1]
+
     input_arranged = input.pad(((0, 0), (0, 0), (pad_h, pad_h), (pad_w, pad_w)))
-    input_arranged = input_arranged.tile((1, *weight.shape[1:]), strides=(-1, -1, 1, 1), dilation=(1, 1, 1, 1), floor_mode=True)
+    input_arranged = input_arranged.tile((1, *weight_f.shape[1:]), strides=(-1, -1, 1, 1), dilation=(1, 1, 1, 1), floor_mode=True)
     input_arranged = input_arranged.squeeze(1)
     input_arranged.dtype = input_arranged.dtype.squeeze(0)
     input_arranged = input_arranged.ravel()
     input_arranged = input_arranged.flatten(end_dim=3).flatten(start_dim=1)
 
-    weight_arranged = weight.flatten(start_dim=1).permute((1, 0))
+    weight_arranged = weight_f.flatten(start_dim=1).permute((1, 0))
 
     bias_arranged = bias[None, :, None, None].expand((output.shape[0], -1, output.shape[2], output.shape[3]))
     bias_arranged = bias_arranged.permute((0, 2, 3, 1)).flatten(end_dim=3)
@@ -75,11 +83,14 @@ def _make_conv2d_kernel(pad_h, pad_w):
     )
 
 def _conv2d(input, weight, bias=None, padding=(0, 0)):
+    # ``weight`` is in the native ``conv_transpose2d`` layout
+    # ``(in_channels, out_channels, kH, kW)``.
+    out_channels = weight.shape[1]
     if bias is None:
-        bias = torch.zeros((weight.shape[0],), device=input.device, dtype=input.dtype)
+        bias = torch.zeros((out_channels,), device=input.device, dtype=input.dtype)
     pad_h, pad_w = padding
     n, _, h, w = input.shape
-    k, _, r, s = weight.shape
+    _, k, r, s = weight.shape
     out_h = h + 2 * pad_h - r + 1
     out_w = w + 2 * pad_w - s + 1
     out = torch.empty((n, k, out_h, out_w), device=input.device, dtype=input.dtype)
@@ -88,5 +99,4 @@ def _conv2d(input, weight, bias=None, padding=(0, 0)):
 
 def run(*inputs):
     x, w, b = inputs
-    wf = w.permute(1, 0, 2, 3).flip(-1).flip(-2)
-    return _conv2d(x, wf, b, padding=(w.shape[-2] - 1, w.shape[-1] - 1))
+    return _conv2d(x, w, b, padding=(w.shape[-2] - 1, w.shape[-1] - 1))

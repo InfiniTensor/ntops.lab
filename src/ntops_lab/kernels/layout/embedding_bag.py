@@ -13,10 +13,12 @@ def arrangement(index, weight, out, bag):
 def application(index, weight, out, bag):
     row = out.offsets(0)
     col = out.offsets(1)
-    acc_dtype = weight.dtype
-    if acc_dtype == ntl.float16 or acc_dtype == ntl.bfloat16:
-        acc_dtype = ntl.float32
-    acc = ntl.zeros(out.shape, dtype=acc_dtype)
+    # Accumulate in float32 unconditionally.  Deriving the accumulator dtype
+    # from ``weight.dtype`` at code-generation time emitted a dense
+    # ``weight.dtype.element_ty`` cast chain that Triton 3.0 cannot compile;
+    # the store casts back to the output dtype, so fp16/bf16 inputs are summed
+    # in float32 and rounded once.
+    acc = ntl.zeros(out.shape, dtype=ntl.float32)
 
     # Each output element reads just the weights named by its bag.
     for i in range(bag):

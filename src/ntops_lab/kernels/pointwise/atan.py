@@ -28,7 +28,13 @@ def _atan2_approx(y, x):
     return ntl.where((xx == 0.0) & (yy == 0.0), 0.0, res)
 
 def application(x, out):
-    out = _atan2_approx(x, 1.0 + x * 0.0)
+    ax = ntl.where(x < 0.0, -x, x)
+    big = ax > 1.0
+    r = ntl.where(big, 1.0 / ntl.where(big, ax, 1.0), ax)
+    z2 = r * r
+    poly = r * (0.9993167 + z2 * (-0.3222878 + z2 * (0.1490359 + z2 * -0.0408660)))
+    res = ntl.where(big, 1.5707963 - poly, poly)
+    out = ntl.where(x < 0.0, -res, res)
 
 kernel = ninetoothed.make(arrangement, application, (Tensor(1), Tensor(1)), kernel_name="ntops_lab_atan")
 
