@@ -8,9 +8,10 @@
 - **适配算子**：最终覆盖 ntops.lab 全部 **1124 个算子**（`operator_manifest.json`），
   以 `reduction/log_softmax` 为编译器 CSE 优化切入点，后续逐类扩展；
   通用性验证另覆盖 12 个归约类算子与 22 个 bmm 家族算子。
-- **目标硬件平台**：本地实际测试平台为 **NVIDIA GeForce RTX 3090（24GB）**。
-  赛题要求的昇腾、天数智芯、沐曦、摩尔线程、海光平台本地无硬件，故未声称实测数据；
-  **平台覆盖存在明确缺口**（详见文末第 17 节与 `REFERENCE.md`）。
+- **目标硬件平台**：**双平台实测**——**NVIDIA GeForce RTX 3090（24GB）** 与
+  **Ascend 910B3**（真实芯片，CANN 9.1.0，见第 18–20 节）。赛题要求的天数智芯、沐曦、
+  摩尔线程、海光四平台本地无硬件，未声称实测数据；
+  **平台覆盖仍有缺口**（详见第 17 节与 `REFERENCE.md`）。
 - **软件环境**：Python 3.13.13、PyTorch 2.13.0+cu130、Triton 3.7.1、TileLang 0.1.15、
   ninetoothed 基线 `4295e9c`、ntops.lab 基线 `17b1dbd`（均为 editable 安装）；
   最终提交 ninetoothed `02caa1d`、ntops.lab `54e25d5`。
@@ -565,13 +566,13 @@ ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`/`3737dfe`/
 | 技术质量 | ✅ 编译期属性、显式 `LoweringError` 守卫、回归测试、未采纳尝试均如实记录 |
 | 提交 PR | ⚠️ 目前仅本地提交，未 push / 未开远程 PR |
 | 署名 `HONOR_CODE.md` + `REFERENCE.md` | ✅ 已署名；`REFERENCE.md` 已更新覆盖全部十轮改动 |
-| 六个硬件平台适配与评分 | ❌ **明确缺口**：仅 NVIDIA RTX 3090 实测；其余五平台无硬件、无实测数据、无针对性适配验证 |
+| 六个硬件平台适配与评分 | ⚠️ 部分：**NVIDIA RTX 3090 + Ascend 910B3 双平台实测**（Ascend 侧见第 18–20 节，含 1124 项全量与 32 项定向验证）；天数智芯、沐曦、摩尔线程、海光四平台无硬件、未声称实测 |
 
-**结论**：当前成果是"单平台（NVIDIA）+ 编译器通用 pass + 算子侧退路"的组合。
-它没有满足赛题对六平台综合评分的理想覆盖，也不应把 Triton-only 的前缀扫描收益
-宣称为跨平台通用优化。如需进一步符合赛题，应优先补齐其他五后端的
-`associative_scan` 降级（或保留显式拒绝并改用各平台原生 scan），并在可用硬件上
-补测；在此之前，平台覆盖缺口必须在评审材料中明确披露。
+**结论**：当前成果是"**双平台（NVIDIA + Ascend）+ 编译器通用 pass + 算子侧退路**"的组合。
+Ascend 侧第 20 节的六批改动全部落在 `backends/emitters/ascendc*.py`，属准入判定与模板
+层面的编译器改动，未逐算子改 kernel；但仍未满足赛题对六平台综合评分的理想覆盖，
+也不应把 Triton-only 的前缀扫描收益宣称为跨平台通用优化。如需进一步符合赛题，
+应优先补齐其余四平台的适配与实测；在此之前，平台覆盖缺口必须在评审材料中明确披露。
 
 `REFERENCE.md` 已同步更新至最终提交，逐条披露全部外部参考与本人独立改动。
 
@@ -669,3 +670,107 @@ PT 约 3.7–4.5us，1M fp32 三操作数约 12MB 流量，PT 已接近 910B HBM
 - 归约(11)、归一化(1) 走标量/分块路径。
 - **全量 1124 算子聚合结果未取得**：机器在完成子集验证后销毁，无法给出 NT 总量 vs PT 总量的
   最终比值；本节结论仅限已测子集，不外推到全量。
+
+---
+
+## 20. 第十一轮：AscendC 后端准入放宽与双归约（2026-12-10）
+
+本节记录 Ascend 910B3 上的一批编译器侧改动。全部落在
+`ninetoothed/src/ninetoothed/backends/emitters/ascendc*.py`，**没有逐算子改 ntops.lab
+的 kernel**，改的是「哪些图能落到既有向量模板上」的准入判定和模板本身。
+
+### 20.1 运行前提
+
+- 硬件：Ascend 910B3（单 die 20 AI Core / 40 AIV）。该节点有两颗 910，Chip 0 被他人
+  长期占用，全部实验在 **Chip 1** 上完成（`ASCEND_RT_VISIBLE_DEVICES=1`）。
+- 软件：CANN 9.1.0、Python 3.12.9、torch_npu、ninetoothed 与 ntops.lab 均为 editable。
+- 计时：同一 `bench/all_ops_ascend.py`，`min_total_ms=20`，取中位数；结果表只认
+  `speedup_vs_pytorch`，不单独报告绝对时间。
+- **grid 上限按平台标定**：`launch_*` 原硬编码 48 block。910B3 的 40 个 AIV 排 48 会变成
+  「40 + 8」两波，makespan 直接翻倍。改为按 `NINETOOTHED_PLATFORM` 取 40（可用
+  `NINETOOTHED_ASCENDC_BLOCKS` 覆盖），同一批算子总耗时 8.53 ms → 5.16 ms（−39%）。
+
+### 20.2 全量 1124 项基线
+
+| 指标 | 数值 |
+|---|---|
+| 胜 PyTorch | 772 / 1119 = **69.0%** |
+| 中位加速比 | 1.58× |
+| 合计 | ntops 1215.3 ms / PyTorch 259.4 ms |
+
+浪费高度集中：**97 项 0–0.10× 吃掉了 1193 ms 里的 98%**，其余 1027 项合计只多花 3.0 ms。
+所以优化对象不是「项数」而是这 97 项，其中 attention 一族 13 项就占 970 ms。
+
+### 20.3 本轮修复（全部在编译器侧）
+
+| 批次 | 改动 | 代表算子 | 前 → 后 | 对 PyTorch |
+|---|---|---|---|---|
+| 常量守卫折叠 | `_fold_guard_term` 只在渲染期删恒真项，恒假项保留（否则质数长度图会整体退化） | 全局 | 总耗时 −1~2% | — |
+| softmax 准入 | `render_short_row_softmax` 四道条件改为按 tile 实际行数校验 | `softmax_width32` | 3758 → 13.1 µs | 2.59× |
+| bool/logical | UB 里 mask 是 **1 bit/element 位图**，按位运算本就正确；真正的错在 `Compares` 对 `cmp.ne(mask, bool)` 无重载，收紧为「int32+bool 且含 bool 字面量 → 回标量」 | `logical_not_out` | 371.7 → 4.0 µs | 1.82× |
+| strided 行切片 DMA | 识别 2D 源 `strides==(S,1)`、`S>W`、`W*bytes%32==0`，用 `DataCopyParams(rows, W*bytes/32, (S-W)*bytes/32, 0)` 跨行搬 | `glu` | 20852 → 4.51 µs | 1.79× |
+| 行归约放开 sqrt/+eps | `_vector_row_reduce_plan` 允许 `math.sqrt`（写回前 `Sqrt`）与 `arith.add` 常量（`Adds`） | `rms_width64` | 0.19 ms → 3.0 µs | 4.33× |
+| 双归约 `var`/`std`/`var_mean` | 新增 `_row_variance_plan`：slab 一次装载，`WholeReduceSum(x)` → 原地 `Mul(x,x)` → `WholeReduceSum` → `Muls/Mul/Sub` | `var_mean` | 18.6 ms → 10.74 µs | 4.90× |
+| | | `var` | 2.5 ms → 18.86 µs | 2.77× |
+| | | `std` | 2.5 ms → 19.04 µs | 2.54× |
+
+`glu` 单项 **4623×**（0.000×→1.79×）。根因不是计算而是 `run()` 里 `x[:, :half]` 保留了
+stride，批量搬运的紧凑性检查展开成 `64 == 32` 恒假，于是每次运行都走标量。
+
+`var_mean` 比 `var` 还快，是因为它只跑 32768 行（`var` 是 65536 行），多出的 mean 写回
+复用同一份已装载数据，不额外读 GM。
+
+### 20.4 三个实现层面的坑（供评审判断技术质量）
+
+1. **写回缓冲区必须挂在队列上**。`var` 首版让 `DataCopyPad` 直接读 vector 写出的 `TBuf`，
+   跑出 18.8 µs 但 `err = 2.65`。`TBuf` 是纯地址、没有 V→MTE3 事件；改成结果落
+   `TQue<VECOUT>`，靠 `EnQue`/`DeQue` 排序，`err` 降到 4.8e-7。`PipeBarrier<PIPE_V>` 只解决
+   V 内部顺序，跨 pipe 不够。
+2. **分派是「后者覆盖前者」**。`scalar_tiles` 和 `_vector_flat_plan` 都在行归约之后生成，
+   `var` 自带 `scalar_tiles` 注册，两条路径产的都是一次一元素的标量循环。新 plan 命中后
+   必须显式把 `selected` 与 `vector_body` 置空，否则白算。
+3. **不要用字符串锚点改模板**。`_row_variance_plan` 与 `_vector_row_reduce_plan` 的模板开头
+   完全相同，按字符串 `index` 替换会改到错误的函数（当时 13 个单测立刻红）。正确做法是
+   先按 `def` 切出函数区间，只在区间内替换。
+
+### 20.5 验证
+
+回归策略从「全量 562 项」改为「受影响的分派分支 + 图指纹」：全量按 17 s/项要 2.5 小时，
+而本次只新增一个严格指纹匹配的 plan，能命中它的图只有 8 项，其余算子连
+`_vector_row_reduce_plan` 的分支都没进——全量在这里是纯浪费（实测跑到 95 项时，
+95 项全是排序靠前的 `addmm`/`activation`，一张图都没命中）。
+
+最终验证按 32 项、77 秒完成（复用 cache）：
+
+| 分组 | 项数 | 结果 |
+|---|---|---|
+| 命中集 `var`/`std`/`var_mean`/`variance_*` | 8 | 全部 `correct=True` |
+| 同一分派链的行归约对照 | 11 | 全部通过，`rms` 4.1–4.3×、`l2_norm` 2.7–2.9×、`add_rms_norm` 13.3× |
+| 其它类别抽样 | 13 | 全部通过，`softmax` 2.08×、`glu` 1.80×、`logical_not_out` 1.82× |
+
+此前一轮 562 项回归为 **431/558 = 77.2%，中位 1.89×，相对上一轮退化 0 项**；
+4 项不正确为既有问题（`conv_transpose3d` 数值、`cumsum` 依赖仅 Triton 实现的
+`associative_scan`、`fold` 的 `col2im` 在 aclnn 报错、`max_unpool1d` 的 `indices` rank 校验）。
+
+`ninetoothed` 单测保持 **22 passed / 19 skipped**。
+
+### 20.6 边界（已确认不可在编译器层解决）
+
+剩余 1096 ms 中 94% 卡在「实现本身是标量」或「需要跨引擎协作」：
+
+- **attention 13 项 / 970 ms**：`ntl.dot` 位于 `scf.for` 内且带 online softmax 状态，
+  `_cube_matmul_plan` 的结构不匹配；AIC 算出的 QK^T 必须落 GM 才能给 AIV，
+  而 host launch 没有 workspace 参数。需要先给 launch 加 workspace 通道。
+- **`multilabel_margin_loss` / 24 ms**：16 次 `ntl.load(t_base + k*ts1)` 写在 application 里，
+  随 tile 的 256 个 lane 各执行一遍（共 8.4M 次标量 GM load）。要修必须把标量 load 提升到
+  lane 循环外或整体向量化，属 kernel 侧改动。
+- **`group_norm`/`instance_norm` / 15.8 ms**：`(x - mean[:,:,None]) * rsqrt(var+eps)` 需要
+  「1 个标量铺满 64 lane」，910B 上无单指令支持（`Brcb` 只能每 8 值复制 8 次，
+  `srcBlkStride=0` 会让 8 个 block 读到同一 block 的 8 个不同值）。
+- **`conv3d`/`conv_transpose3d` / 16.5 ms**、**`chain_matmul` / 11.5 ms**：需多 matmul 串联或
+  卷积式 gather，且 `chain_matmul` 的 PyTorch 基线只有 3 µs。
+- 其余 275 项合计 47 ms，平均每项 0.17 ms，多数 nt 已落在 3–6 µs 的启动地板，
+  低于这张卡的跑间抖动（3–7 µs 级项有 1.5–2× 波动），单次跑批倍率不足以作为结论。
+
+本节的取舍是：**只做「图能匹配上、只是准入太窄」的部分**，这部分改动天然通用
+（任何落到行归约/软最大/逐元素模板的算子都受益），且不触碰各平台 kernel 实现。

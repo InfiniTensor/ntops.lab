@@ -149,11 +149,40 @@
 
 ---
 
+## 参考资源 9：Ascend 910B3 实测环境（第十一轮，2026-12-10）
+
+1. **名称**：赛题提供的 Ascend 910B3 节点（aarch64 / openEuler，双芯片）
+2. **链接**：无公开链接；通过开发者隧道访问，`/home/developer/nt-work` 为工作副本
+3. **参考的具体内容**：硬件与运行时事实，用于确定发射参数，**未复制任何代码**：
+   - 单 die **20 AI Core / 40 AIV**（由 `npu-smi info` 与 `GetBlockNum()` 实测确认）——
+     这是把 grid 上限从硬编码 48 改为按平台取 40 的依据：48 块在 40 个 AIV 上会排成
+     「40 + 8」两波，makespan 翻倍；
+   - 两颗芯片的占用情况：Chip 0 被他人脚本长期占用，全部实验固定在 Chip 1
+     （`ASCEND_RT_VISIBLE_DEVICES=1`）；
+   - CANN **9.1.0**、Python 3.12.9、torch_npu 的实际版本与 `set_env.sh` 路径；
+   - `WholeReduceSum` 在 AIV 上 `dstRepStride=1` 时输出为 **packed**（每 repeat 一个
+     float，连续存放），由既有 rms 模板的 992 B 结果缓冲区（248 × 4 B）反推确认；
+   - `TQue` 的 `EnQue`/`DeQue` 是 V 与 MTE3 之间唯一的排序手段，`PipeBarrier<PIPE_V>`
+     只作用于 V 内部。
+4. **本人在此基础上独立完成的修改与优化**：第 20 节全部六批改动（grid 标定、常量守卫
+   折叠、softmax 准入、bool/logical 掩码语义、strided 行切片 DMA、行归约放开 sqrt/+eps、
+   双归约 `_row_variance_plan`），均为本人依据上述运行时语义在
+   `backends/emitters/ascendc*.py` 内独立实现；当时遇到的同步/分派/索引问题与修正
+   过程记录在 `PR_DESCRIPTION.md` 第 20.4 节。
+5. **协议**：CANN 运行时与头文件遵循其随附的 Apache 2.0 及昇腾社区许可；本仓库未包含
+   其代码副本。
+6. **其他说明**：该节点在评测期间可用，脚本 `bench/all_ops_ascend.py`、`run_nt.sh`
+   与原始结果 JSON 均在 `bench/ascend-remote-work/` 留存，可复现。
+
+---
+
 ## 平台覆盖与通用性限制（如实声明）
 
-- **实际测试平台**：NVIDIA GeForce RTX 3090（24GB）与昇腾 **Ascend 910B2 64GB**。
-  CUDA 侧全部性能数据来自 RTX 3090 实测；Ascend 侧数据来自赛题提供的 910B2 实测
-  （`bench/ASCEND_VECTOR_RESULTS.md`），该机器评测后已销毁。
+- **实际测试平台**：NVIDIA GeForce RTX 3090（24GB）与昇腾 **Ascend 910B2 64GB**、
+  **Ascend 910B3**（第十一轮，2026-12-10，真实芯片，CANN 9.1.0）。
+  CUDA 侧全部性能数据来自 RTX 3090 实测；Ascend 侧数据分别来自赛题提供的 910B2
+  （`bench/ASCEND_VECTOR_RESULTS.md`，该机器评测后已销毁）与 910B3
+  （`bench/ascend-remote-work/newhost-20261210/`，含 1124 项全量对照与 32 项定向验证）。
 - **未覆盖平台**：天数智芯、沐曦、摩尔线程、海光，以及昇腾 A2/A3/950 等其他型号。
   本地无相应硬件，**未声称**这些平台的实测性能。
 - 赛题允许自主选择一个或多个平台，但评分综合考量全部六个平台；当前成果在平台覆盖上仍存在缺口。
@@ -166,4 +195,4 @@
 
 ## 声明
 
-本人确认以上内容真实、完整。本次提交中未使用任何未声明的外部代码资源，未接受任何第三方的技术指导或代码支持；CUDA 侧性能数据均来自本地 RTX 3090 的真实运行，Ascend 侧性能数据来自赛题提供的 910B2 实测（机器已销毁，数据留存于 `bench/ASCEND_VECTOR_RESULTS.md`），脚本与原始数据可复现。
+本人确认以上内容真实、完整。本次提交中未使用任何未声明的外部代码资源，未接受任何第三方的技术指导或代码支持；CUDA 侧性能数据均来自本地 RTX 3090 的真实运行，Ascend 侧性能数据分别来自赛题提供的 910B2 实测（机器已销毁，数据留存于 `bench/ASCEND_VECTOR_RESULTS.md`）与 910B3 实测（留存于 `bench/ascend-remote-work/newhost-20261210/`），脚本与原始数据可复现。
