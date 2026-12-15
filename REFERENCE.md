@@ -1,7 +1,7 @@
 # 参考资源说明（REFERENCE.md）
 
 > 对应 `HONOR_CODE.md` 情况 2：本次提交参考了外部开源代码及相关资源，以下逐条如实披露。
-> GitHub ID：`lexing-2026`；赛题：2026 秋季推理赛题 1-2（九齿编译器优化）。
+> GitHub ID：`bluemoon-o2`；赛题：2026 秋季推理赛题 1-2（九齿编译器优化）。
 > 本文件覆盖全部十轮优化，以及 Ascend 后端向量化改造（截至 ninetoothed 本地提交 / ntops.lab `54e25d5`）。
 
 ---

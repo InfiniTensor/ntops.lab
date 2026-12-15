@@ -1,6 +1,6 @@
-# [2026秋季][赛题1-2] lexing-2026
+# [2026秋季][赛题1-2] bluemoon-o2
 
-> 分支：`2026-autumn-lexing-2026-1-2`（提交至 ntops.lab；配套编译器改动提交至
+> 分支：`2026-autumn-bluemoon-o2-1-2`（提交至 ntops.lab；配套编译器改动提交至
 > `ninetoothed` 同名分支）
 
 ## 1. 测试环境说明
@@ -557,7 +557,7 @@ ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`/`3737dfe`/
 
 | 规则要求 | 当前状态 |
 |---|---|
-| 分支命名 `2026-autumn-<GitHub ID>-<赛题号>` | ✅ 两仓均为 `2026-autumn-lexing-2026-1-2` |
+| 分支命名 `2026-autumn-<GitHub ID>-<赛题号>` | ✅ 两仓均为 `2026-autumn-bluemoon-o2-1-2` |
 | PR 命名 `[2026秋季][赛题号] GitHub ID` | ✅ 本文标题符合 |
 | PR 描述六项内容 | ✅ 第 1–6 节 + 第 7–16 节补充；平台项见下方缺口 |
 | 正确性验证（必须） | ✅ 1124/1124 spec 通过；ninetoothed 729 通过 / 10 既有失败 |
