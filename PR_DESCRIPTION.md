@@ -14,7 +14,7 @@
   **平台覆盖仍有缺口**（详见第 17 节与 `REFERENCE.md`）。
 - **软件环境**：Python 3.13.13、PyTorch 2.13.0+cu130、Triton 3.7.1、TileLang 0.1.15、
   ninetoothed 基线 `4295e9c`、ntops.lab 基线 `17b1dbd`（均为 editable 安装）；
-  最终提交 ninetoothed `02caa1d`、ntops.lab `54e25d5`。
+  当前分支提交：ninetoothed `090128a`、ntops.lab `1cf77f0`（含后续文档与配套分支提交，以 PR 分支 HEAD 为准）。
 - **计时方法**：`ninetoothed.compiler.benchmark.benchmark_kernel`（CUDA graph → device
   event → Python 回退），`min_total_ms=5`，取样本中位数。优化前后使用同一脚本
   `bench/all_ops_baseline.py`、同一输入规模与同一评测条件。
@@ -564,7 +564,7 @@ ntops.lab `5f8e393`/`fd5fd32`/`c50ec88`/`cef97c7`/`9f86fe4`/`3b5ddf8`/`3737dfe`/
 | 性能提升与评测条件一致 | ✅ 同一 `bench/all_ops_baseline.py`、同一输入、CUDA graph、`min_total_ms=5` |
 | 方案通用性 | ⚠️ 部分：CSE/mask/归约域共享为通用 pass；短归约批处理仅 Triton；`associative_scan` 仅 Triton；大量算子改用 PyTorch 原生 kernel 属算子侧工程退路，非通用编译器优化 |
 | 技术质量 | ✅ 编译期属性、显式 `LoweringError` 守卫、回归测试、未采纳尝试均如实记录 |
-| 提交 PR | ⚠️ 目前仅本地提交，未 push / 未开远程 PR |
+| 提交 PR | ✅ 已推送至 fork 分支 `2026-autumn-bluemoon-o2-1-2`，并提交配套 PR |
 | 署名 `HONOR_CODE.md` + `REFERENCE.md` | ✅ 已署名；`REFERENCE.md` 已更新覆盖全部十轮改动 |
 | 六个硬件平台适配与评分 | ⚠️ 部分：**NVIDIA RTX 3090 + Ascend 910B3 双平台实测**（Ascend 侧见第 18–20 节，含 1124 项全量与 32 项定向验证）；天数智芯、沐曦、摩尔线程、海光四平台无硬件、未声称实测 |
 
